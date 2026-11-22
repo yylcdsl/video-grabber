@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "通用视频嗅探下载器",
+  "version": "0.2.1",
+  "description": "通用视频嗅探下载器：多路识别（扩展名/响应头/文件头/performance/页面数据），支持预览与 HLS/DASH 合并。",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "downloads", "offscreen", "scripting", "webRequest"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background/index.js", "type": "module" },
+  "action": { "default_popup": "ui/popup/index.html", "default_title": "视频嗅探下载" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/mp4-probe.js", "content/main-world.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/isolated.js"],
+      "world": "ISOLATED",
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

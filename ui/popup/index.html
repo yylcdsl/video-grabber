@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+    <title>视频嗅探下载</title>
+  </head>
+  <body>
+    <div class="head">
+      <div class="title">视频嗅探下载</div>
+      <button id="panelBtn" class="ghost" type="button">任务</button>
+    </div>
+    <div id="status" class="muted">正在读取当前页面…</div>
+    <div id="list" class="list"></div>
+
+    <div id="resolve" class="resolve hidden">
+      <div class="row space">
+        <div id="resolveTitle" class="strong"></div>
+        <button id="backBtn" class="ghost" type="button">返回</button>
+      </div>
+      <div id="variants" class="variants"></div>
+      <div id="subsWrap" class="subs hidden">
+        <div class="muted">字幕</div>
+        <div id="subs"></div>
+      </div>
+      <button id="startBtn" class="primary" type="button">开始下载</button>
+      <div id="resolveHint" class="muted"></div>
+    </div>
+
+    <div id="taskBar" class="taskbar hidden"></div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
