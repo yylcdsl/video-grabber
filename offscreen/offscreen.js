@@ -1,4 +1,6 @@
-// offscreen 文档：接收分片流，用 ffmpeg.wasm 做 remux 合并，产出 blob 并下载。
+// offscreen 文档：接收分片流，用纯 JS mux 或 ffmpeg.wasm 做合并，产出 blob 并下载。
+
+import { muxFmp4 } from '../core/fmp4mux.js';
 
 const CH = 'vg';
 const MAX_ACCUM_BYTES = Math.floor(1.2 * 1024 ** 3);
@@ -104,8 +106,27 @@ function assemble(taskId, track) {
   return out;
 }
 
-function trackReady(taskId, track, expected) {
-  if (!expected) return true;
+/** 取出一整轨的 init 与分片（分片内的多个 part 合并成一个数组），供纯 JS mux 使用 */
+function collectTrack(taskId, track) {
+  const tr = getTrack(taskId, track);
+  const indexes = [...tr.segments.keys()].sort((a, b) => a - b);
+  const segments = indexes.map((idx) => {
+    const parts = [...tr.segments.get(idx).parts.entries()].sort((a, b) => a[0] - b[0]).map(([, u8]) => u8);
+    if (parts.length === 1) return parts[0];
+    let total = 0;
+    for (const p of parts) total += p.length;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.length;
+    }
+    return out;
+  });
+  return { init: tr.init || null, segments };
+}
+
+function trackReady(taskId, track, expected) {  if (!expected) return true;
   const s = state.get(taskId);
   const tr = s && s[track];
   if (!tr) return expected === 0;
@@ -125,6 +146,7 @@ async function waitForChunks(taskId, tracks) {
 
 async function mergeTask({ taskId, tracks, outputName }) {
   await waitForChunks(taskId, tracks);
+  let muxError = null;
 
   // 免 ffmpeg 直拼：单轨 fMP4（init + 分片）按顺序拼起来本身就是合法 mp4，
   // 不用加载 wasm、不用 memfs 复制，几百 MB 也是秒级完成。
@@ -137,7 +159,7 @@ async function mergeTask({ taskId, tracks, outputName }) {
       let filename = String(outputName || 'video.mp4');
       if (!/\.mp4$/i.test(filename)) filename = filename.replace(/\.(webm|mkv|ts)$/i, '') + '.mp4';
       send('vg:merge-progress', { taskId, percent: 100 });
-      send('vg:merge-done', { taskId, blobUrl, filename, size: data.length });
+      send('vg:merge-done', { taskId, blobUrl, filename, size: data.length, mergedBy: 'js-splice' });
       setTimeout(() => {
         try {
           URL.revokeObjectURL(blobUrl);
@@ -149,6 +171,40 @@ async function mergeTask({ taskId, tracks, outputName }) {
       return;
     } catch (e) {
       // 拼接失败（例如分片不是标准 fMP4）时回退 ffmpeg
+    }
+  }
+
+  // 两轨都是 fMP4（X/Twitter 这类音画分离）：纯 JS 合并，同样不加载 ffmpeg。
+  // 内部会校验结构（mvex、单 trak、default-base-is-moof），不满足就 throw 回退下面。
+  if (
+    tracks &&
+    tracks.video &&
+    tracks.audio &&
+    tracks.video.hasInit &&
+    tracks.audio.hasInit &&
+    (tracks.video.ext || 'mp4') === 'mp4' &&
+    (tracks.audio.ext || 'mp4') === 'mp4'
+  ) {
+    try {
+      const video = collectTrack(taskId, 'video');
+      const audio = collectTrack(taskId, 'audio');
+      const made = muxFmp4({ video, audio });
+      const blobUrl = URL.createObjectURL(made.blob);
+      let filename = String(outputName || 'video.mp4');
+      if (!/\.mp4$/i.test(filename)) filename = filename.replace(/\.(webm|mkv|ts)$/i, '') + '.mp4';
+      send('vg:merge-progress', { taskId, percent: 100 });
+      send('vg:merge-done', { taskId, blobUrl, filename, size: made.size, mergedBy: 'js' });
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch (e) {
+          /* ignore */
+        }
+      }, 10 * 60 * 1000);
+      cleanup(taskId);
+      return;
+    } catch (e) {
+      muxError = String((e && e.message) || e);
     }
   }
 
@@ -213,7 +269,7 @@ async function mergeTask({ taskId, tracks, outputName }) {
       filename = filename.replace(/\.(mp4|webm)$/i, '') + '.mkv';
     }
 
-    send('vg:merge-done', { taskId, blobUrl, filename, size: data.length });
+    send('vg:merge-done', { taskId, blobUrl, filename, size: data.length, mergedBy: 'ffmpeg' });
 
     setTimeout(() => {
       try {
@@ -223,7 +279,11 @@ async function mergeTask({ taskId, tracks, outputName }) {
       }
     }, 10 * 60 * 1000);
   } catch (e) {
-    send('vg:merge-fail', { taskId, message: String((e && e.message) || e) });
+    const base = String((e && e.message) || e);
+    send('vg:merge-fail', {
+      taskId,
+      message: muxError ? `${base}（纯 JS 合并也没成功：${muxError}）` : base
+    });
   } finally {
     currentTaskId = null;
     for (const f of files.concat([outName])) {

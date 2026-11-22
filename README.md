@@ -107,7 +107,7 @@
 | --- | --- | --- |
 | 分片下载 | 一片一个请求，31 分钟视频约 600+ 片，串行时几乎全耗在 RTT | 0.1.9 起每轨 4 路并发；0.2.0 起 offscreen 直连按吞吐自适应（6 → 12 路） |
 | 跨上下文传输 | MV3 消息只能传 JSON，二进制要 base64；main → isolated → offscreen 两次转发 | **0.2.0 已优化**：offscreen 用扩展权限自己抓分片，正常路径不再经页面中转；首片探测失败才回退页面取流 |
-| 合并 | ffmpeg.wasm 单线程，`-c copy` 也要把整包读进 memfs 再写出 | **0.2.0 部分解决**：单轨 fMP4 直接按顺序拼接，免 ffmpeg（几百 MB 也是秒级）；音画分离仍要 mux，但去掉了 `+faststart` 的整文件二次重写 |
+| 合并 | ffmpeg.wasm 单线程，`-c copy` 也要把整包读进 memfs 再写出 | **0.2.2 已解决**：单轨 fMP4 顺序直拼；两轨 fMP4（音画分离）用纯 JS 合并 moov + 交错分片，两者都不加载 ffmpeg；只剩 TS 分片和结构不合规的片子走 ffmpeg |
 | 落盘 | Blob → `chrome.downloads` | 快，可忽略 |
 
 并发实测（30 个分片、每片人为加 300ms 延迟）：串行约 9.0s，4 路并发达 4.6s（含合并约 0.8s）；
@@ -129,7 +129,23 @@
 遇到 `429/500/502/503/504`、网络错误或超时，先减半再退避重试同一片，最多重试两次。
 顺带把尾片 404 排除在错误之外（清单总时长大于实际分片数是常见现象）。
 
-#### 两条取流通道（0.2.0）
+#### 纯 JS mux 怎么做的（0.2.2）
+
+音画分离的片子（X/Twitter 这类）以前必须整包丢给 ffmpeg.wasm 重组，几百 MB 要十几秒甚至更久。
+现在 `core/fmp4mux.js` 自己做：
+
+1. 从两轨各自的 `init` 里取出 `moov`、`trak`、`mvex/trex`，校验「单 trak + 有 mvex」；
+2. 把视频 trak 的 `track_ID` 改成 1、音频的改成 2，重建 `mvex`（两个 `trex`），拼出新 `moov`；
+3. 逐片校验 `tfhd` 带 `default-base-is-moof`（`0x020000`），把 `track_ID` 就地改成 1/2；
+4. 按 `tfdt` 的 `baseMediaDecodeTime` 把两轨分片交错排序，紧跟在 `moov` 后面追加；
+5. `ftyp + moov + 分片…` 直接组装成 Blob，`moov` 天然在头部（比 `+faststart` 还干净）。
+
+不做的事也很明确：**任何结构不符合预期就抛错回退 ffmpeg**，包括缺 `mvex`、多 `trak`、
+`moof` 与 `mdat` 不相邻、偏移不是 default-base-is-moof、单轨体积超过 600MB 阈值。
+半对的文件比慢更糟，所以宁可回退。
+
+合并结果里会带上 `mergeEngine`（`js` / `js-splice` / `ffmpeg`），可在 `vg:ui:tasks` 返回里看到，
+方便确认这次到底走了哪条路。
 
 - **通道 A（默认）**：offscreen 是扩展页面，带 `host_permissions`，`fetch` 不受页面 CORS 约束，
   直接用扩展身份抓 init 和分片，二进制只在 offscreen 内部流转，不经过页面、不做 base64。
@@ -195,7 +211,9 @@
 | 分片并发（30 片 × 300ms 延迟） | 通过：4 路并发 + 两轨并行，总耗时 9.0s → 4.6s，产物顺序正确、合并成功 |
 | 扩展直连抓分片（本地无 CORS 头的 8901） | 通过：`via=direct`，30/30 与 4/4 分片全部抓到，证明扩展特权不受页面 CORS 限制 |
 | 单轨 fMP4 免 ffmpeg 直拼（真 HLS fMP4：init + 2 片） | 通过：556ms 完成，无 `merge-percent` 事件；ffprobe `h264 320x176 10.08s`，未走 ffmpeg |
-| 音画分离 fMP4（`EXT-X-MEDIA` 音频组，真 AAC + H.264） | 通过：direct 抓两轨（video 2/2、audio 4/4）+ ffmpeg remux，1160ms，产物 `h264+aac 10.03s` |
+| 音画分离 fMP4（`EXT-X-MEDIA` 音频组，真 AAC + H.264） | 通过：direct 抓两轨（video 2/2、audio 4/4），`mergeEngine=js`，产物 `h264+aac 10.08s` |
+| 纯 JS mux 产物结构 | 通过：ffprobe video 10.0s / audio 10.0267s；`ffmpeg -v error -f null` 全解码 exit=0、零报错 |
+| 单轨 fMP4 直拼 | 通过：`mergeEngine=js-splice`，553ms，无 ffmpeg 加载 |
 | 单轨 TS 去掉 `+faststart` | 通过：总耗时 1074ms → 581ms，产物仍 `h264+aac 10.03s` |
 | 并发调参（30 片 × 300ms 延迟） | 4 路 4.8s / 6 路 4.3s / 12 路 3.9s / 20 路劣化（30s 未完成）→ 上限定 12 |
 | 吞吐自适应并发 | 通过：自适应 3.9s，与固定 12 路持平；起手 6 路不伤小文件（2 片场景 0.55s） |
@@ -219,8 +237,8 @@ video-grabber/
 │   ├── main-world.js  # 页面身份嗅探 + 分片/父资源判定 + 抓流/整文件取流 + 元信息指令
 │   ├── mp4-probe.js   # 直链 MP4 的 moov 探测（Range + mvhd/tkhd + 音轨判定）
 │   └── isolated.js    # 桥接
-├── core/              # 站点无关：hls/dash 解析、计划、字幕、模型、分片识别
-├── offscreen/         # ffmpeg.wasm 合并 + 整文件 Blob 拼装
+├── core/              # 站点无关：hls/dash 解析、计划、字幕、模型、分片识别、fMP4 纯 JS 合并
+├── offscreen/         # 抓片 + 合并（纯 JS mux / 直拼 / ffmpeg.wasm 兜底）
 ├── adapters/          # 预留站点适配器（v1 为空）
 ├── ui/popup|panel
 └── public/ffmpeg/     # ffmpeg.wasm 0.12（UMD + wasm core，约 31MB）
