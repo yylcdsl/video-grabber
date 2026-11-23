@@ -240,6 +240,7 @@ video-grabber/
 ├── core/              # 站点无关：hls/dash 解析、计划、字幕、模型、分片识别、fMP4 纯 JS 合并
 ├── offscreen/         # 抓片 + 合并（纯 JS mux / 直拼 / ffmpeg.wasm 兜底）
 ├── adapters/          # 预留站点适配器（v1 为空）
+├── icons/             # 扩展图标 16/32/48/128（蓝色底 + 播放三角 + 音频波形 + 下载箭头）
 ├── ui/popup|panel
 └── public/ffmpeg/     # ffmpeg.wasm 0.12（UMD + wasm core，约 31MB）
 ```

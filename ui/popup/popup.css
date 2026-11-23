@@ -28,8 +28,17 @@ body {
   margin-bottom: 8px;
 }
 .title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   font-size: 15px;
   font-weight: 600;
+}
+.logo {
+  width: 19px;
+  height: 19px;
+  border-radius: 4px;
+  display: block;
 }
 .muted {
   color: var(--muted);
