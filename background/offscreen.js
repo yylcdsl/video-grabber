@@ -1,4 +1,4 @@
-// offscreen 文档管理：ffmpeg.wasm 的运行容器。
+// offscreen 文档管理：分片汇聚与本地合并的运行容器。
 
 let creating = null;
 
@@ -20,7 +20,7 @@ export async function ensureOffscreen() {
     .createDocument({
       url: 'offscreen/index.html',
       reasons: ['BLOBS', 'WORKERS'],
-      justification: '使用 ffmpeg.wasm 在本地合并音视频分片'
+      justification: '在本地合并音视频分片'
     })
     .catch((e) => {
       if (!String(e.message || e).includes('single offscreen')) throw e;

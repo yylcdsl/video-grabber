@@ -29,7 +29,7 @@
 · 分片流：HLS（m3u8）与 DASH（mpd），自动解析清单，列出各档分辨率与时长，支持选择清晰度
 · 字幕：页面内嵌 track、网络 vtt / srt、HLS 内嵌字幕，统一另存为 srt
 · 预览：候选卡片内可直接播放，先确认是不是你要的那条再下载
-· 合并：分片下载完成后在本机拼成完整文件。结构合规的 fMP4 走纯 JS 拼接，其余走本地 ffmpeg.wasm remux
+· 合并：分片下载完成后在本机拼成完整文件。结构合规的 fMP4 走纯 JS 拼接 / 重封装，老式 TS 分片按原样拼接为 `.ts`
 
 【怎么用】
 1. 打开网页并播放视频，工具栏图标的角标会显示嗅探到的候选数量
@@ -64,7 +64,7 @@ What it does
 · Segmented streams: HLS (m3u8) and DASH (mpd) — parses the manifest, shows each quality with duration, lets you pick one.
 · Subtitles: page tracks, network vtt/srt, and HLS embedded subtitles, exported as .srt.
 · Preview: play a candidate inline before downloading.
-· Merge: segments are joined locally — standards-compliant fMP4 is spliced with pure JS, everything else is remuxed by a bundled ffmpeg.wasm build.
+· Merge: segments are joined locally — standards-compliant fMP4 is spliced or repackaged with pure JS, legacy TS segments are concatenated as-is into a `.ts` file.
 
 How to use
 1. Open a page and play the video; the toolbar badge shows how many candidates were found.
@@ -97,7 +97,7 @@ No data leaves your device. Candidate URLs and task progress live in session sto
 |---|---|
 | `storage` | 保存当前标签页的候选列表（chrome.storage.session，关浏览器即清）与用户的少量偏好（清晰度上限、面板状态，chrome.storage.local）。全部仅存本机。 |
 | `downloads` | 把合并后的成品文件和字幕写入用户选择的下载目录。除了用户点"下载"之外不会触发任何写入。 |
-| `offscreen` | Manifest V3 的 Service Worker 没有 DOM/Blob URL，分片合并与 ffmpeg.wasm 需要一个 offscreen 文档承载。仅在做合并时创建，完成后关闭。 |
+| `offscreen` | Manifest V3 的 Service Worker 没有 DOM/Blob URL，分片合并需要一个 offscreen 文档承载。仅在做合并时创建，完成后关闭。 |
 | `scripting` | 用户点"重新扫描"时，向当前标签页补齐注入嗅探脚本，用于覆盖扩展安装前就已加载的页面与子框架。不用于向其他页面注入。 |
 | `webRequest` | **只读**观察请求的 URL 与响应类型（观察型监听），用于判断哪个地址是视频/字幕。不修改、不阻断、不重定向任何请求。 |
 | 主机权限 `<all_urls>` | 本扩展不针对特定站点：任何域名都可能是自建服务、企业内网或小众站点的媒体源。要识别 m3u8/mp4 地址必须先能读取请求元数据；且下载的是用户当前页面正在播放的内容，不是后台批量抓取。 |
@@ -126,7 +126,7 @@ No data leaves your device. Candidate URLs and task progress live in session sto
 · 扩展不区分站点，靠 webRequest 只读观察识别媒体地址，没有任何站点白名单/黑名单逻辑，唯一例外是按商店政策屏蔽了 YouTube（命中后直接不显示，并在面板上计数提示）。
 · DRM 内容（Widevine/PlayReady/CENC）会被主动拒绝并提示，不提供解密。
 · 全部处理在本地完成，不联网上传；无遥测、无账号。
-· 合并用打包内的 ffmpeg.wasm；核心文件 `ffmpeg-core.js` / `ffmpeg-core.wasm` 与 wrapper 都在包内，`offscreen/offscreen.js` 显式传入包内路径。包内不含任何远程 URL —— 已移除 wrapper 里的 CDN 默认地址，且 CSP 为 `script-src 'self'`，物理上无法加载外部脚本。
+· 合并全部在本地用纯 JS + Blob 完成，包内不含任何第三方二进制或 wasm 依赖，也不含远程 URL；CSP 为 `script-src 'self'`，物理上无法加载外部脚本。
 ```
 
 ---

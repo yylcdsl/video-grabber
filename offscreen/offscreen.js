@@ -1,9 +1,9 @@
-// offscreen 文档：接收分片流，用纯 JS mux 或 ffmpeg.wasm 做合并，产出 blob 并下载。
+// offscreen 文档：接收分片流，用纯 JS mux / 直拼做合并，产出 blob 并下载。
 
 import { muxFmp4 } from '../core/fmp4mux.js';
 
 const CH = 'vg';
-const MAX_ACCUM_BYTES = Math.floor(1.2 * 1024 ** 3);
+const MAX_ACCUM_BYTES = Math.floor(1.5 * 1024 ** 3);
 
 /** taskId -> { video?: TrackBuffer, audio?: TrackBuffer, bytes: number } */
 const state = new Map();
@@ -53,11 +53,6 @@ function cancelError() {
   return e;
 }
 
-let ffmpeg = null;
-let ffmpegLoading = null;
-let currentTaskId = null;
-let lastLogs = [];
-
 function send(type, payload) {
   chrome.runtime.sendMessage({ ch: CH, type, payload }).catch(() => {});
 }
@@ -88,38 +83,6 @@ function getTrack(taskId, track) {
 
 function cleanup(taskId) {
   state.delete(taskId);
-}
-
-async function getFFmpeg() {
-  if (ffmpeg && ffmpeg.loaded) return ffmpeg;
-  if (ffmpegLoading) return ffmpegLoading;
-
-  ffmpegLoading = (async () => {
-    const { FFmpeg } = globalThis.FFmpegWASM || {};
-    const inst = new FFmpeg();
-    inst.on('progress', ({ progress }) => {
-      if (currentTaskId && Number.isFinite(progress)) {
-        send('vg:merge-progress', { taskId: currentTaskId, percent: Math.max(0, Math.min(100, Math.round(progress * 100))) });
-      }
-    });
-    inst.on('log', ({ message }) => {
-      lastLogs.push(message);
-      if (lastLogs.length > 40) lastLogs.shift();
-    });
-    await inst.load({
-      coreURL: chrome.runtime.getURL('public/ffmpeg/ffmpeg-core.js'),
-      wasmURL: chrome.runtime.getURL('public/ffmpeg/ffmpeg-core.wasm')
-    });
-    ffmpeg = inst;
-    return inst;
-  })();
-
-  try {
-    return await ffmpegLoading;
-  } catch (e) {
-    ffmpegLoading = null;
-    throw e;
-  }
 }
 
 function assemble(taskId, track) {
@@ -202,7 +165,7 @@ async function mergeTask({ taskId, tracks, outputName }) {
   }
   let muxError = null;
 
-  // 免 ffmpeg 直拼：单轨 fMP4（init + 分片）按顺序拼起来本身就是合法 mp4，
+  // 纯 JS 直拼：单轨 fMP4（init + 分片）按顺序拼起来本身就是合法 mp4，
   // 不用加载 wasm、不用 memfs 复制，几百 MB 也是秒级完成。
   if (!(tracks && tracks.audio) && tracks && tracks.video && tracks.video.hasInit) {
     try {
@@ -228,11 +191,11 @@ async function mergeTask({ taskId, tracks, outputName }) {
       cleanup(taskId);
       return;
     } catch (e) {
-      // 拼接失败（例如分片不是标准 fMP4）时回退 ffmpeg
+      // 拼接失败（例如分片不是标准 fMP4）时交给后面的结构判定
     }
   }
 
-  // 两轨都是 fMP4（X/Twitter 这类音画分离）：纯 JS 合并，同样不加载 ffmpeg。
+  // 两轨都是 fMP4（社交平台常见的音画分离）：纯 JS 合并，不加载任何 wasm。
   // 内部会校验结构（mvex、单 trak、default-base-is-moof），不满足就 throw 回退下面。
   if (
     tracks &&
@@ -270,88 +233,50 @@ async function mergeTask({ taskId, tracks, outputName }) {
     }
   }
 
-  const ff = await getFFmpeg();
-  const files = [];
-  let outName = 'out.mp4';
-  let mime = 'video/mp4';
-
+  // 纯 JS 能覆盖的都在上面处理完了，剩下两条收尾路径：
+  // 1) 老式 TS 分片（无 init）：MPEG-TS 允许首尾直接拼接，按顺序拼成 .ts 落盘；
+  // 2) 其它结构（fMP4 缺 init / 结构不合规）：无法在本地合并，明确报错而不是产出坏文件。
   try {
-    currentTaskId = taskId;
-    if (isCancelled(taskId)) {
+    if (!(tracks && tracks.video)) throw new Error('缺少视频轨道');
+    if (!tracks.video.hasInit) {
+      if (tracks.audio) {
+        throw new Error('该流为音画分离的 TS 封装，缺少初始化段，暂不支持合并');
+      }
+      const data = assemble(taskId, 'video');
+      if (!data.length) throw new Error('没有视频数据');
+      const blob = new Blob([data], { type: 'video/mp2t' });
+      const blobUrl = URL.createObjectURL(blob);
+      let filename = String(outputName || 'video.ts');
+      if (!/\.ts$/i.test(filename)) filename = filename.replace(/\.(mp4|webm|mkv|m4s)$/i, '') + '.ts';
+      if (isCancelled(taskId)) {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch (e) {
+          /* ignore */
+        }
+        cleanup(taskId);
+        return;
+      }
+      send('vg:merge-progress', { taskId, percent: 100 });
+      send('vg:merge-done', {
+        taskId,
+        blobUrl,
+        filename,
+        size: data.length,
+        mergedBy: 'ts-splice'
+      });
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch (e) {
+          /* ignore */
+        }
+      }, 10 * 60 * 1000);
       cleanup(taskId);
       return;
     }
-    let vName = null;
-    let aName = null;
-
-    if (tracks && tracks.video) {
-      vName = `v.${tracks.video.ext || 'ts'}`;
-      await ff.writeFile(vName, assemble(taskId, 'video'));
-      files.push(vName);
-    }
-    if (tracks && tracks.audio) {
-      aName = `a.${tracks.audio.ext || 'mp4'}`;
-      await ff.writeFile(aName, assemble(taskId, 'audio'));
-      files.push(aName);
-    }
-    if (!vName) throw new Error('缺少视频轨道');
-
-    // 不再加 +faststart：它会让 ffmpeg 把整个文件二次重写只为把 moov 挪到头部，
-    // 几百 MB 的片子在 wasm 里多花十几秒甚至更久。下载到本地播放不需要它。
-    const buildArgs = (output) =>
-      aName
-        ? ['-i', vName, '-i', aName, '-c', 'copy', '-map', '0:v:0', '-map', '1:a:0', output]
-        : ['-i', vName, '-c', 'copy', output];
-
-    const run = async (output) => {
-      lastLogs = [];
-      const code = await ff.exec(buildArgs(output));
-      if (code !== 0) {
-        const tail = lastLogs.filter(Boolean).slice(-6).join(' | ');
-        throw new Error(`ffmpeg 退出码 ${code}${tail ? '：' + tail : ''}`);
-      }
-    };
-
-    try {
-      await run(outName);
-    } catch (e1) {
-      // 容器不支持时降级 mkv
-      try {
-        await ff.deleteFile(outName).catch(() => {});
-      } catch (e) {
-        /* ignore */
-      }
-      outName = 'out.mkv';
-      mime = 'video/x-matroska';
-      await run(outName);
-    }
-
-    const data = await ff.readFile(outName);
-    const blob = new Blob([data], { type: mime });
-    const blobUrl = URL.createObjectURL(blob);
-
-    let filename = String(outputName || 'video.mp4');
-    if (outName.endsWith('.mkv') && !filename.toLowerCase().endsWith('.mkv')) {
-      filename = filename.replace(/\.(mp4|webm)$/i, '') + '.mkv';
-    }
-
-    if (isCancelled(taskId)) {
-      try {
-        URL.revokeObjectURL(blobUrl);
-      } catch (e) {
-        /* ignore */
-      }
-      return;
-    }
-    send('vg:merge-done', { taskId, blobUrl, filename, size: data.length, mergedBy: 'ffmpeg' });
-
-    setTimeout(() => {
-      try {
-        URL.revokeObjectURL(blobUrl);
-      } catch (e) {
-        /* ignore */
-      }
-    }, 10 * 60 * 1000);
+    if (tracks.audio && !tracks.audio.hasInit) throw new Error('音频轨缺少初始化段，无法在本地合并');
+    throw new Error('该流的封装结构不支持本地合并（缺少兼容的初始化段）');
   } catch (e) {
     if (isCancelled(taskId)) return; // 取消导致的失败不报错，状态已由 SW 置为 cancelled
     const base = String((e && e.message) || e);
@@ -360,14 +285,6 @@ async function mergeTask({ taskId, tracks, outputName }) {
       message: muxError ? `${base}（纯 JS 合并也没成功：${muxError}）` : base
     });
   } finally {
-    currentTaskId = null;
-    for (const f of files.concat([outName])) {
-      try {
-        await ff.deleteFile(f);
-      } catch (e) {
-        /* ignore */
-      }
-    }
     cleanup(taskId);
   }
 }
@@ -604,7 +521,7 @@ async function startDirectFetch({ taskId, tracks, filename }) {
     if (video.init && video.init.url) {
       putSeg(taskId, 'video', -1, await fetchBytesDirect(video.init.url, taskId));
     }
-    // 音频轨的 init（EXT-X-MAP）也必须先写进去，否则拼出来的 a.mp4 没有 moov，ffmpeg 读不了
+    // 音频轨的 init（EXT-X-MAP）也必须先写进去，否则拼出来的 a.mp4 没有 moov，播放器读不了
     const audioTrack = tracks && tracks.audio;
     if (audioTrack && audioTrack.init && audioTrack.init.url) {
       putSeg(taskId, 'audio', -1, await fetchBytesDirect(audioTrack.init.url, taskId));
@@ -773,15 +690,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'vg:merge-cancel':
     case 'vg:cancel-task': {
       markCancel(p.taskId);
-      if (ffmpeg && ffmpeg.loaded) {
-        try {
-          ffmpeg.terminate();
-        } catch (e) {
-          /* ignore */
-        }
-        ffmpeg = null;
-        ffmpegLoading = null;
-      }
       sendResponse({ ok: true });
       return false;
     }

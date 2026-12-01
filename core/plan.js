@@ -2,7 +2,7 @@
 
 import { fmtBytes } from './util.js';
 
-export const MERGE_LIMIT_BYTES = Math.floor(1.2 * 1024 ** 3); // ffmpeg.wasm 内存保守上限
+export const MERGE_LIMIT_BYTES = Math.floor(1.5 * 1024 ** 3); // 本地合并的内存上限（原为 ffmpeg.wasm 的保守值）
 export const MAX_MERGE_HEIGHT = 1080; // 合并上限按「短边」计：竖屏 1080x1924 仍属 1080p
 
 function shortEdge(v) {

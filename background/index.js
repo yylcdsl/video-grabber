@@ -622,7 +622,7 @@ async function handleMessage(msg, sender) {
           downloadId,
           filename: p.filename || t.filename,
           size: p.size || 0,
-          mergeEngine: p.mergedBy || 'ffmpeg'
+          mergeEngine: p.mergedBy || 'js'
         });
       } catch (e) {
         await tasks.update(p.taskId, {

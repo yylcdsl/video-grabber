@@ -1,7 +1,7 @@
 # 通用视频嗅探下载器（Chrome/Edge MV3）
 
 不区分站点：只要页面以常规 HTTP 播放媒体（直链 mp4/webm、HLS、DASH），就能嗅探并下载。
-分片流用 ffmpeg.wasm 在本地 remux 合并，全程不上传任何数据。
+分片流在本地合并：fMP4 直拼或纯 JS 重封装，老式 TS 分片按原样拼接；全程不上传任何数据。
 
 ## 安装（本地加载）
 
@@ -66,7 +66,8 @@
 - 字幕：`<track>`、网络 VTT/SRT、HLS 内嵌字幕，统一转 SRT
 - 元信息展示：页面 `<video>` 的时长/分辨率、MP4 直链 moov 探测、HLS/DASH 清单时长与分辨率
 - 视频预览：卡片内直接播放；HLS/DASH 取前两段拼成 fMP4 播放
-- 合并上限：清晰度 ≤1080p 且预估体积 ≤1.2GB；超出直接拒绝并提示（v1 不提供超限分片打包）
+- 合并产物：fMP4 输出 mp4（单轨直拼或两轨重封装）；老式 TS 分片按原样拼接为 `.ts`（VLC/PotPlayer 可播，剪映等不接受该容器）
+- 合并上限：清晰度 ≤1080p 且预估体积 ≤1.5GB；超出直接拒绝并提示（v1 不提供超限分片打包）
 
 候选范围：
 - 保留：`mp4`、`webm`、`mov`、`mkv`、`ts` 直链，`m3u8`、`mpd` 清单，以及 `vtt` / `srt` 字幕
@@ -91,7 +92,7 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 ```
 
 全程本地，不依赖 `chrome.downloads` 的网络栈，因此不受 Referer 校验影响；进度显示在任务条上，
-上限同合并体积（1.2GB）。
+上限同合并体积（1.5GB）。
 
 ### HLS 音画分离（社交/短视频平台常见）
 
@@ -99,7 +100,7 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 `AUDIO="组名"` 引用，视频流本身没有音频轨。现在会：
 
 1. 解析 `EXT-X-MEDIA` 的音频组，把音频清单地址挂到对应变体；
-2. 点下载时同时抓视频、音频两条轨，交给 ffmpeg.wasm 合并成 mp4；
+2. 点下载时同时抓视频、音频两条轨，用纯 JS 重封装成 mp4；
 3. 变体列表显示「含音轨」；音频清单取不到时照常下视频轨（无声），不会整单失败。
 
 这类清单的分片地址常写成 `/xxx.m3u8/1.m4s`（把清单 URL 当目录）的形式，按绝对路径解析即可，
@@ -119,7 +120,7 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 | --- | --- | --- |
 | 分片下载 | 一片一个请求，31 分钟视频约 600+ 片，串行时几乎全耗在 RTT | 0.1.9 起每轨 4 路并发；0.2.0 起 offscreen 直连按吞吐自适应（6 → 12 路） |
 | 跨上下文传输 | MV3 消息只能传 JSON，二进制要 base64；main → isolated → offscreen 两次转发 | **0.2.0 已优化**：offscreen 用扩展权限自己抓分片，正常路径不再经页面中转；首片探测失败才回退页面取流 |
-| 合并 | ffmpeg.wasm 单线程，`-c copy` 也要把整包读进 memfs 再写出 | **0.2.2 已解决**：单轨 fMP4 顺序直拼；两轨 fMP4（音画分离）用纯 JS 合并 moov + 交错分片，两者都不加载 ffmpeg；只剩 TS 分片和结构不合规的片子走 ffmpeg |
+| 合并 | 早期走 ffmpeg.wasm 单线程，`-c copy` 也要把整包读进 memfs 再写出 | **0.2.5 起彻底移除 ffmpeg**：单轨 fMP4 顺序直拼；两轨 fMP4 用纯 JS 合并 moov + 交错分片；TS 分片直接按原样拼接为 `.ts` |
 | 落盘 | Blob → `chrome.downloads` | 快，可忽略 |
 
 并发实测（30 个分片、每片人为加 300ms 延迟）：串行约 9.0s，4 路并发达 4.6s（含合并约 0.8s）；
@@ -143,7 +144,7 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 
 #### 纯 JS mux 怎么做的（0.2.2）
 
-音画分离的片子（社交/短视频平台常见）以前必须整包丢给 ffmpeg.wasm 重组，几百 MB 要十几秒甚至更久。
+音画分离的片子（社交/短视频平台常见）早期要整包丢给 ffmpeg 重组，几百 MB 就是十几秒起步。
 现在 `core/fmp4mux.js` 自己做：
 
 1. 从两轨各自的 `init` 里取出 `moov`、`trak`、`mvex/trex`，校验「单 trak + 有 mvex」；
@@ -152,11 +153,11 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 4. 按 `tfdt` 的 `baseMediaDecodeTime` 把两轨分片交错排序，紧跟在 `moov` 后面追加；
 5. `ftyp + moov + 分片…` 直接组装成 Blob，`moov` 天然在头部（比 `+faststart` 还干净）。
 
-不做的事也很明确：**任何结构不符合预期就抛错回退 ffmpeg**，包括缺 `mvex`、多 `trak`、
-`moof` 与 `mdat` 不相邻、偏移不是 default-base-is-moof、单轨体积超过 600MB 阈值。
+不做的事也很明确：**任何结构不符合预期就抛错并给出明确提示**，包括缺 `mvex`、多 `trak`、
+`moof` 与 `mdat` 不相邻、偏移不是 default-base-is-moof、总量超过 1.5GB 阈值。
 半对的文件比慢更糟，所以宁可回退。
 
-合并结果里会带上 `mergeEngine`（`js` / `js-splice` / `ffmpeg`），可在 `vg:ui:tasks` 返回里看到，
+合并结果里会带上 `mergeEngine`（`js` / `js-splice` / `ts-splice`），可在 `vg:ui:tasks` 返回里看到，
 方便确认这次到底走了哪条路。
 
 - **通道 A（默认）**：offscreen 是扩展页面，带 `host_permissions`，`fetch` 不受页面 CORS 约束，
@@ -188,7 +189,7 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 
 | 场景 | 结果 |
 | --- | --- |
-| HLS 单 TS（640x360，6s） | 通过：嗅探→抓片→ffmpeg.wasm remux→落盘，ffprobe 为 h264+aac |
+| HLS 单 TS（640x360，6s） | 通过：嗅探→抓片→分片直拼为 `.ts` 落盘，ffprobe 可读（h264+aac） |
 | DASH 音画分离（`$Number%05d$`，尾段 404） | 通过：video 1 片 + audio 2 片合并，640x360 / h264+aac / 6.0s |
 | HLS AES-128（EXT-X-KEY，IV 缺省按序号派生） | 通过：WebCrypto 解密后合并，6.04s |
 | 直链 MP4 | 通过：`chrome.downloads` 直接落盘（1.2MB） |
@@ -233,7 +234,7 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 - 字幕文本在 offscreen 生成 Blob，由 Service Worker 调 `chrome.downloads` 落盘（offscreen 无该 API）。
 - DASH 实际分片数可能少于 `ceil(duration/segmentDuration)`，尾部 HTTP 404 视为正常结束。
 - 音画分离的 fMP4 必须连音频轨的 `EXT-X-MAP`（init）一起抓：漏掉后拼出的 `a.mp4` 没有 moov，
-  ffmpeg 会报 `could not find corresponding trex (id 1)` / `Invalid data found when processing input`。
+  播放器会报 `could not find corresponding trex (id 1)` / `Invalid data found when processing input`。
 - offscreen 直连只用 `credentials:'omit'`：签名 URL 一般不需要 Cookie；若源站要求登录态，
   探测会失败并回退页面取流，不会留下半截产物。
 
@@ -248,11 +249,10 @@ video-grabber/
 │   ├── mp4-probe.js   # 直链 MP4 的 moov 探测（Range + mvhd/tkhd + 音轨判定）
 │   └── isolated.js    # 桥接
 ├── core/              # 站点无关：hls/dash 解析、计划、字幕、模型、分片识别、fMP4 纯 JS 合并
-├── offscreen/         # 抓片 + 合并（纯 JS mux / 直拼 / ffmpeg.wasm 兜底）
+├── offscreen/         # 抓片 + 合并（纯 JS mux / 直拼）
 ├── adapters/          # 适配器扩展点（个性化解析接入位）
 ├── icons/             # 扩展图标 16/32/48/128（蓝色底 + 播放三角 + 音频波形 + 下载箭头）
 ├── ui/popup|panel
-└── public/ffmpeg/     # ffmpeg.wasm 0.12（UMD + wasm core，约 31MB）
 ```
 
 ## 权限与隐私
@@ -261,7 +261,7 @@ video-grabber/
 | --- | --- |
 | `storage` | 存候选（`storage.session`）与任务记录（`storage.local`），均为本地 |
 | `downloads` | 把合并好的 Blob / 直链写进系统下载目录，仅调用一次 `chrome.downloads.download` |
-| `offscreen` | 建离屏文档承载 `fetch` 抓分片与 ffmpeg.wasm 合并（MV3 的 Service Worker 没有 DOM 与 Worker 能力） |
+| `offscreen` | 建离屏文档承载 `fetch` 抓分片与本地合并（MV3 的 Service Worker 没有 DOM 与 Worker 能力） |
 | `scripting` | 扩展重载后给已打开的页面补注入嗅探脚本 |
 | `webRequest` | **只读观察**请求与响应头，用来识别媒体地址；不修改、不拦截、不重定向任何请求 |
 | `host_permissions: <all_urls>` | 媒体地址出现在任意站点和任意内嵌播放器帧里，识别层不维护站点名单 |
@@ -311,7 +311,7 @@ pwsh tools/make-store-assets.ps1
 - 抓流在 MAIN world 执行，天然携带页面 Cookie/Referer，绕过 CORS 与防盗链；
   分片以 base64 分块经消息通道送入 offscreen，逐块解码累积（避免二次拷贝峰值）。
 - 合并只做 `-c copy` remux；mp4 容器失败时降级 mkv。
-- ffmpeg.wasm 单线程（未启用 SharedArrayBuffer）；MV3 CSP 已声明 `wasm-unsafe-eval`。
+- 合并全部是纯 JS + Blob 拼接，不加载任何 wasm；CSP 仍保留 `wasm-unsafe-eval` 以备将来扩展。
 - 候选不落盘、只存 `storage.session`；任务存 `storage.local`（最多 100 条）。
 - 元信息探测走 MAIN world（带页面 Cookie），Range 请求不整包下载；候选去重键包含时长与分辨率，
   保证 DOM 元数据后到时能补报（否则会被首次空 hint 上报去重掉）。
@@ -337,12 +337,12 @@ pwsh tools/make-store-assets.ps1
 | 显示 `0MB` | 已修：体积按 KB/MB 换算，取不到就不显示 |
 | 下载后没有声音 | 音画分离的视频轨（列表标 `无音轨`）。0.1.7 起清单带 `EXT-X-MEDIA TYPE=AUDIO` 的会显示「含音轨」并自动合并音频轨；不带的下载后为无声视频 |
 | 无扩展名的地址显示为「未命名视频」 | 该地址靠文件头判定，标题取页面标题；属正常表现 |
-| 合并报 wasm/CSP 错误 | 确认 `public/ffmpeg` 四个文件齐全，未被商店策略限制 |
+| 合并提示「封装结构不支持本地合并」 | 该流缺 `EXT-X-MAP` 初始化段或封装不标准，无法在本地重封装；可换其他清晰度 |
 | 合并超时 | 1080p 长视频耗时数分钟，属正常；保持页面与浏览器开启 |
 | 下载 403 | 防盗链站点由页面抓流可绕过，直链下载可能失败 |
 
 ## 许可提示
 
 - 本仓库代码未附开源许可，默认保留所有权利。
-- `public/ffmpeg/` 为 ffmpeg.wasm 构建产物（约 31MB），遵循 FFmpeg 上游许可（LGPL/GPL）；随包分发前请自行确认署名与可替换条款是否满足。
+- 包内不再包含任何第三方二进制（0.2.5 起移除 ffmpeg.wasm），因此不涉及 FFmpeg 的 LGPL/GPL 义务。
 

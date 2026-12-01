@@ -30,7 +30,7 @@ The extension does **not** read your history, bookmarks, passwords, keystrokes, 
 - No ads, no injected promotions;
 - No sharing, transfer, or sale of your data to third parties;
 - No use of your data for creditworthiness, profiling, or targeting;
-- No remote code — every executable script and `ffmpeg.wasm` ships inside the package.
+- No remote code — every executable script ships inside the package; nothing is fetched or evaluated at runtime.
 
 ## 4. Out of scope by design
 

@@ -1,17 +1,17 @@
-// 音画分离 fMP4 的纯 JS 合并（不加载 ffmpeg.wasm）
+// 音画分离 fMP4 的纯 JS 合并（不加载任何 wasm）
 //
 // 适用条件：两轨都是 fragmented MP4 —— 各有 init（moov + mvex + 一个 trak）和
 // moof/mdat 分片。做法是把两个 moov 的 trak 改成 track_ID 1 / 2 合进一个新 moov，
 // 重建 mvex（两个 trex），再把分片按 tfdt 时间交错追加。
 //
-// 只要结构不符合预期就抛错，由调用方回退 ffmpeg —— 这里不做"尽力而为"的猜测，
+// 只要结构不符合预期就抛错，由调用方给出明确提示 —— 这里不做"尽力而为"的猜测，
 // 半对的文件比慢更糟。
 //
 // 关键前提：分片里 trun 的 data offset 必须是相对 moof 起点（default-base-is-moof，
-// tfhd flag 0x020000）。ffmpeg 的 HLS fMP4 / CMAF 输出、X 的 m4s 都满足这个前提；
+// tfhd flag 0x020000）。标准 HLS fMP4 / CMAF 输出的分片都满足这个前提；
 // 不满足的（base_data_offset 绝对偏移、依赖上一片段结束位置）重排后会错位，直接抛错。
 
-const LIMIT_DEFAULT = 600 * 1024 * 1024;
+const LIMIT_DEFAULT = Math.floor(1.5 * 1024 ** 3); // 纯 JS 合并的内存水位（原先 600MB 是为 ffmpeg.wasm 让路）
 
 function u32(a, o) {
   return ((a[o] << 24) | (a[o + 1] << 16) | (a[o + 2] << 8) | a[o + 3]) >>> 0;

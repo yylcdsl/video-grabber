@@ -29,7 +29,6 @@ $items = @(
     'core',
     'adapters',
     'offscreen',
-    'public',
     'ui'
 )
 foreach ($it in $items) {
