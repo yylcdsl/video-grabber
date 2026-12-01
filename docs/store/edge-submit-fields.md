@@ -14,7 +14,7 @@
 | 类别 / Category | `Productivity`（Chrome 选 `Productivity` → 子类 `Tools`） |
 | 语言 | 中文（简体）、English |
 | 官网 / Website | `https://github.com/yylcdsl/video-grabber` |
-| 支持邮箱 | `lipengg@163.com` |
+| 支持邮箱 | `yylcdsl@163.com` |
 | 隐私政策 URL | `https://yylcdsl.github.io/video-grabber/` |
 
 ## 二、简短描述（≤132 字符，两平台都用这一段）

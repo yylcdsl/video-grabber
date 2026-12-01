@@ -52,7 +52,7 @@ If a future version adds any network capability (e.g., an update check), this pa
 
 ## 8. Contact
 
-Questions about this policy: open an issue at <https://github.com/yylcdsl/video-grabber/issues> or email `lipengg@163.com`.
+Questions about this policy: open an issue at <https://github.com/yylcdsl/video-grabber/issues> or email `yylcdsl@163.com`.
 
 ---
 

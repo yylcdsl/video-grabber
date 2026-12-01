@@ -52,7 +52,7 @@
 
 ## 八、联系方式
 
-如对本政策有疑问，请通过 GitHub 仓库的 Issues 页面联系：<https://github.com/yylcdsl/video-grabber/issues>，或邮件联系 `lipengg@163.com`。
+如对本政策有疑问，请通过 GitHub 仓库的 Issues 页面联系：<https://github.com/yylcdsl/video-grabber/issues>，或邮件联系 `yylcdsl@163.com`。
 
 ---
 
