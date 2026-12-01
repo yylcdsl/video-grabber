@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy Policy · Generic Video Sniffer &amp; Downloader</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: #1b1f23; --muted: #5b6570; --line: #e3e8ee; --bg: #ffffff; --accent: #2364d2;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root { --fg: #e6edf3; --muted: #9aa7b4; --line: #2d3540; --bg: #0f1419; --accent: #6ea8ff; }
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--fg);
+             font: 16px/1.75 -apple-system, "Segoe UI", "Noto Sans SC", sans-serif; }
+      main { max-width: 760px; margin: 0 auto; padding: 56px 24px 96px; }
+      header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+      h1 { font-size: 26px; line-height: 1.4; margin: 0 0 8px; }
+      .meta { color: var(--muted); font-size: 14px; }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      h2 { font-size: 18px; margin: 40px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+      p { margin: 12px 0; }
+      ul { margin: 12px 0; padding-left: 22px; }
+      li { margin: 6px 0; }
+      table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; }
+      th, td { border: 1px solid var(--line); padding: 10px 12px; text-align: left; vertical-align: top; }
+      th { background: rgba(127, 127, 127, 0.06); font-weight: 600; }
+      footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+      @media (max-width: 560px) {
+        table, thead, tbody, th, td { display: block; width: 100%; }
+        th { border-bottom: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Generic Video Sniffer &amp; Downloader · Privacy Policy</h1>
+        <span class="meta"><a href="./index.html">中文</a></span>
+      </header>
+      <div class="meta">Last updated: 2026-12-01 · Applies to version 0.2.5 and later</div>
+
+      <p>This extension (Chrome and Edge builds) runs entirely on your device. <strong>We operate no servers and do not collect, upload, or sell any of your data.</strong></p>
+
+      <h2>1. Information the extension touches</h2>
+      <table>
+        <thead>
+          <tr><th>Data</th><th>Purpose</th><th>Where it lives</th><th>Leaves your device</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Media URLs found on the current page (mp4 / m3u8 / mpd / vtt)</td>
+            <td>Show the candidate list so you can pick one</td>
+            <td><code>chrome.storage.session</code>; cleared when the browser closes</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Download tasks and progress</td>
+            <td>Show progress in the popup and task panel</td>
+            <td>Same session storage</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>A few preferences (panel state)</td>
+            <td>Remember your choices</td>
+            <td><code>chrome.storage.local</code></td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Downloaded files</td>
+            <td>Save to your chosen Downloads folder</td>
+            <td>Your local disk</td>
+            <td>No</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>The extension does <strong>not</strong> read your history, bookmarks, passwords, keystrokes, contacts, or credentials. The injected page script only reads media URLs already present on the page; page content is never reported anywhere.</p>
+
+      <h2>2. Why each permission is needed</h2>
+      <ul>
+        <li><strong>storage</strong> — keep the candidate list and preferences, locally only.</li>
+        <li><strong>downloads</strong> — write the finished file to your Downloads folder when you click Download.</li>
+        <li><strong>offscreen</strong> — Manifest V3 service workers have no DOM; segment merging needs an offscreen document.</li>
+        <li><strong>scripting</strong> — re-inject the sniffer into already-open tabs after an extension reload.</li>
+        <li><strong>webRequest (read-only)</strong> — observe request URLs and response types to identify media. Requests are never modified or blocked.</li>
+        <li><strong>All sites</strong> — the extension is site-agnostic; any domain may host media.</li>
+      </ul>
+
+      <h2>3. What we never do</h2>
+      <ul>
+        <li>No analytics, no telemetry SDKs;</li>
+        <li>No ads, no injected promotions;</li>
+        <li>No sharing, transfer, or sale of your data to third parties;</li>
+        <li>No use of your data for creditworthiness, profiling, or targeting;</li>
+        <li>No remote code — every executable script ships inside the package; nothing is fetched or evaluated at runtime.</li>
+      </ul>
+
+      <h2>4. Out of scope by design</h2>
+      <p>For compliance reasons the extension <strong>blocks YouTube and its media hosts</strong>, and refuses DRM-protected content (Widevine / PlayReady / FairPlay / CENC) outright — it provides no decryption. It does not bypass logins, paywalls, or region locks.</p>
+
+      <h2>5. Retention and deletion</h2>
+      <ul>
+        <li>Session data (candidates, progress) is cleared when the browser closes, or manually from the popup.</li>
+        <li>Preferences are removed by the browser when you uninstall.</li>
+        <li>Downloaded files are yours to manage; the extension keeps no copy.</li>
+      </ul>
+
+      <h2>6. Children</h2>
+      <p>The extension is not directed to children under 13 and collects no age-related information.</p>
+
+      <h2>7. Changes</h2>
+      <p>If a future version adds any network capability (e.g., an update check), this page will be updated first and the change will be noted in the release notes. Data handling will not change without notice.</p>
+
+      <h2>8. Contact</h2>
+      <p>Questions about this policy: open an issue at <a href="https://github.com/yylcdsl/video-grabber/issues">github.com/yylcdsl/video-grabber/issues</a> or email <a href="mailto:lipengg@163.com">lipengg@163.com</a>.</p>
+
+      <footer>This policy covers the same extension distributed via the Chrome Web Store and Microsoft Edge Add-ons.</footer>
+    </main>
+  </body>
+</html>

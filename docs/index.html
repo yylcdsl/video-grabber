@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>隐私政策 · 通用视频嗅探下载器</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: #1b1f23;
+        --muted: #5b6570;
+        --line: #e3e8ee;
+        --bg: #ffffff;
+        --accent: #2364d2;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --fg: #e6edf3;
+          --muted: #9aa7b4;
+          --line: #2d3540;
+          --bg: #0f1419;
+          --accent: #6ea8ff;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font: 16px/1.75 -apple-system, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      }
+      main { max-width: 760px; margin: 0 auto; padding: 56px 24px 96px; }
+      header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+      h1 { font-size: 26px; line-height: 1.4; margin: 0 0 8px; }
+      .meta { color: var(--muted); font-size: 14px; }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      h2 { font-size: 18px; margin: 40px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+      p { margin: 12px 0; }
+      ul { margin: 12px 0; padding-left: 22px; }
+      li { margin: 6px 0; }
+      table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; }
+      th, td { border: 1px solid var(--line); padding: 10px 12px; text-align: left; vertical-align: top; }
+      th { background: rgba(127, 127, 127, 0.06); font-weight: 600; }
+      strong { font-weight: 600; }
+      footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+      @media (max-width: 560px) {
+        table, thead, tbody, th, td { display: block; width: 100%; }
+        th { border-bottom: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>通用视频嗅探下载器 · 隐私政策</h1>
+        <span class="meta"><a href="./en.html">English</a></span>
+      </header>
+      <div class="meta">最后更新：2026-12-01　适用版本：0.2.5 及以后</div>
+
+      <p>本扩展（Chrome 版与 Edge 版，以下简称“本扩展”）是一个完全在本地运行的浏览器工具。<strong>我们不运营任何服务器，也不收集、不上传、不出售你的任何数据。</strong></p>
+
+      <h2>一、本扩展会接触到的信息</h2>
+      <table>
+        <thead>
+          <tr><th>信息</th><th>用途</th><th>存放位置</th><th>是否离开本机</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>当前页面上媒体地址（mp4 / m3u8 / mpd / vtt 等 URL）</td>
+            <td>展示候选列表、供你选择下载</td>
+            <td>浏览器会话存储 <code>chrome.storage.session</code>，关闭浏览器即清空</td>
+            <td>否</td>
+          </tr>
+          <tr>
+            <td>下载任务与进度</td>
+            <td>在弹窗与任务面板显示进度</td>
+            <td>同上（会话存储）</td>
+            <td>否</td>
+          </tr>
+          <tr>
+            <td>你的少量偏好（面板状态等）</td>
+            <td>记住你的选择，避免每次重设</td>
+            <td>本地存储 <code>chrome.storage.local</code></td>
+            <td>否</td>
+          </tr>
+          <tr>
+            <td>下载得到的文件</td>
+            <td>保存到你指定的下载目录</td>
+            <td>本机磁盘</td>
+            <td>否</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>本扩展<strong>不读取</strong>你的浏览历史、书签、密码、输入内容、通讯录或任何账号凭据；页面脚本注入仅用于读取页面中已经存在的媒体地址，不上报页面正文。</p>
+
+      <h2>二、为什么需要这些权限</h2>
+      <ul>
+        <li><strong>存储</strong>：保存候选列表与偏好，仅在本机。</li>
+        <li><strong>下载</strong>：把你点“下载”的成品写入下载目录。</li>
+        <li><strong>offscreen</strong>：Manifest V3 的后台没有 DOM，分片合并需要离屏文档承载。</li>
+        <li><strong>scripting</strong>：扩展重载后，向已打开的标签页补齐注入嗅探脚本。</li>
+        <li><strong>webRequest（只读）</strong>：观察请求地址与响应类型以识别媒体；不修改、不拦截任何请求。</li>
+        <li><strong>所有网站</strong>：本扩展不针对特定站点，任何域名都可能是媒体来源。</li>
+      </ul>
+
+      <h2>三、我们不做的事</h2>
+      <ul>
+        <li>不采集统计数据，不接入任何分析 SDK；</li>
+        <li>不接入广告，不注入任何推广内容；</li>
+        <li>不将你的数据共享、转让、出售给任何第三方；</li>
+        <li>不使用你的数据做信用评估、画像或定向推荐；</li>
+        <li>不使用远程代码：所有可执行代码均打包在扩展内，运行时不加载任何外部脚本。</li>
+      </ul>
+
+      <h2>四、本扩展不支持的场景</h2>
+      <p>出于合规考虑，本扩展<strong>主动屏蔽 YouTube 及其媒体域名</strong>，并对 DRM 加密内容（Widevine / PlayReady / FairPlay / CENC）直接拒绝处理，不提供任何解密能力；也不绕过登录、付费墙或地区限制。</p>
+
+      <h2>五、数据保留与删除</h2>
+      <ul>
+        <li>会话数据（候选、进度）：关闭浏览器即自动清除；也可在弹窗中清除当前标签页候选。</li>
+        <li>偏好设置：卸载扩展时由浏览器自动删除。</li>
+        <li>已下载到磁盘的文件：由你自行管理，本扩展不保留副本。</li>
+      </ul>
+
+      <h2>六、未成年人</h2>
+      <p>本扩展不面向 13 岁以下儿童，也不收集任何年龄相关信息。</p>
+
+      <h2>七、政策变更</h2>
+      <p>若未来版本引入需要联网的功能（例如在线检查更新），我们会在本页面更新说明并在扩展更新页提示，不会在未告知的情况下改变数据处理方式。</p>
+
+      <h2>八、联系方式</h2>
+      <p>如对本政策有疑问，请通过 GitHub 仓库的 Issues 页面联系：<a href="https://github.com/yylcdsl/video-grabber/issues">github.com/yylcdsl/video-grabber/issues</a>，或邮件联系 <a href="mailto:lipengg@163.com">lipengg@163.com</a>。</p>
+
+      <footer>本政策适用于 Chrome Web Store 与 Microsoft Edge Add-ons 分发的同一款扩展。</footer>
+    </main>
+  </body>
+</html>

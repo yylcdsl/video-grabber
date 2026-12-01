@@ -1,6 +1,6 @@
 # Privacy Policy — Generic Video Sniffer & Downloader
 
-Last updated: 2026-11-26 · Applies to version 0.2.3 and later
+Last updated: 2026-12-01 · Applies to version 0.2.5 and later
 
 This extension (Chrome and Edge builds) runs entirely on your device. **We operate no servers and do not collect, upload, or sell any of your data.**
 
@@ -9,8 +9,8 @@ This extension (Chrome and Edge builds) runs entirely on your device. **We opera
 | Data | Purpose | Where it lives | Leaves your device |
 |---|---|---|---|
 | Media URLs found on the current page (mp4 / m3u8 / mpd / vtt) | Show the candidate list so you can pick one | `chrome.storage.session`; cleared when the browser closes | No |
-| Download tasks and progress | Show progress, support resuming | Same session storage | No |
-| A few preferences (max quality, panel state) | Remember your choices | `chrome.storage.local` | No |
+| Download tasks and progress | Show progress in the popup and task panel | Same session storage | No |
+| A few preferences (panel state) | Remember your choices | `chrome.storage.local` | No |
 | Downloaded files | Save to your chosen Downloads folder | Your local disk | No |
 
 The extension does **not** read your history, bookmarks, passwords, keystrokes, contacts, or credentials. The injected page script only reads media URLs already present on the page; page content is never reported anywhere.
@@ -20,7 +20,7 @@ The extension does **not** read your history, bookmarks, passwords, keystrokes, 
 - **storage** — keep the candidate list and preferences, locally only.
 - **downloads** — write the finished file to your Downloads folder when you click Download.
 - **offscreen** — Manifest V3 service workers have no DOM; segment merging needs an offscreen document.
-- **scripting** — re-inject the sniffer into the current tab when you click "Rescan".
+- **scripting** — re-inject the sniffer into already-open tabs after an extension reload.
 - **webRequest (read-only)** — observe request URLs and response types to identify media. Requests are never modified or blocked.
 - **All sites** — the extension is site-agnostic; any domain may host media.
 
@@ -52,7 +52,7 @@ If a future version adds any network capability (e.g., an update check), this pa
 
 ## 8. Contact
 
-Questions about this policy: `<your email>`
+Questions about this policy: open an issue at <https://github.com/yylcdsl/video-grabber/issues> or email `lipengg@163.com`.
 
 ---
 
