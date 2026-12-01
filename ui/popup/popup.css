@@ -216,3 +216,45 @@ button.small {
 .taskbar .row.space + .titem {
   margin-top: 6px;
 }
+
+/* 行容器：卡片外的行（解析标题、任务头）也必须真正横排 */
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 380px 宽度下的挤压修正：标题、状态、按钮必须各占其位，不能互相压住 */
+body {
+  overflow-x: hidden;
+}
+.titem .row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.titem .row > .row {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.titem .row > .row > .strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.titem .row > .row > .muted {
+  flex: none;
+}
+.titem .row > button {
+  flex: none;
+}
+#resolveTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
