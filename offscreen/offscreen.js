@@ -8,6 +8,51 @@ const MAX_ACCUM_BYTES = Math.floor(1.2 * 1024 ** 3);
 /** taskId -> { video?: TrackBuffer, audio?: TrackBuffer, bytes: number } */
 const state = new Map();
 
+// 取消支持：被取消的任务 id 进这个集合，之后所有写入/合并都直接丢弃。
+// 同时把该任务在途的 fetch 全部 abort，取消才能"立刻"生效，而不是等整轮抓完。
+const cancelled = new Set();
+const inflight = new Map(); // taskId -> Set<AbortController>
+
+// 单片超时。CDN 把连接挂住但永不出 FIN 的情况很常见，
+// 没有超时就表现为"一直卡在抓取分片"，永远等不到 progress。
+// 45s 足够慢速链路下一片几十 MB 的分片，又不至于让用户干等到失去耐心。
+const FETCH_TIMEOUT_MS = 45000;
+// 整任务停顿判定：多久没有任何新分片就自己收摊。
+// 要大于「单片超时 × 重试次数」，否则会误杀正在重试的慢分片。
+const STALL_LIMIT_MS = 150 * 1000;
+// taskId -> 最近一次有分片落袋的时间
+const lastActivity = new Map();
+
+function isCancelled(taskId) {
+  return cancelled.has(taskId);
+}
+
+function markCancel(taskId) {
+  if (!taskId) return;
+  cancelled.add(taskId);
+  const set = inflight.get(taskId);
+  if (set) {
+    for (const ctrl of set) {
+      try {
+        ctrl.abort();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    set.clear();
+    inflight.delete(taskId);
+  }
+  cleanup(taskId);
+  fileTasks.delete(taskId);
+  lastActivity.delete(taskId);
+}
+
+function cancelError() {
+  const e = new Error('已取消');
+  e.cancelled = true;
+  return e;
+}
+
 let ffmpeg = null;
 let ffmpegLoading = null;
 let currentTaskId = null;
@@ -145,7 +190,16 @@ async function waitForChunks(taskId, tracks) {
 }
 
 async function mergeTask({ taskId, tracks, outputName }) {
+  if (isCancelled(taskId)) {
+    cleanup(taskId);
+    return;
+  }
+  lastActivity.delete(taskId); // 进入合并阶段，不再按"抓片停滞"判定
   await waitForChunks(taskId, tracks);
+  if (isCancelled(taskId)) {
+    cleanup(taskId);
+    return;
+  }
   let muxError = null;
 
   // 免 ffmpeg 直拼：单轨 fMP4（init + 分片）按顺序拼起来本身就是合法 mp4，
@@ -158,6 +212,10 @@ async function mergeTask({ taskId, tracks, outputName }) {
       const blobUrl = URL.createObjectURL(blob);
       let filename = String(outputName || 'video.mp4');
       if (!/\.mp4$/i.test(filename)) filename = filename.replace(/\.(webm|mkv|ts)$/i, '') + '.mp4';
+      if (isCancelled(taskId)) {
+        cleanup(taskId);
+        return;
+      }
       send('vg:merge-progress', { taskId, percent: 100 });
       send('vg:merge-done', { taskId, blobUrl, filename, size: data.length, mergedBy: 'js-splice' });
       setTimeout(() => {
@@ -192,6 +250,10 @@ async function mergeTask({ taskId, tracks, outputName }) {
       const blobUrl = URL.createObjectURL(made.blob);
       let filename = String(outputName || 'video.mp4');
       if (!/\.mp4$/i.test(filename)) filename = filename.replace(/\.(webm|mkv|ts)$/i, '') + '.mp4';
+      if (isCancelled(taskId)) {
+        cleanup(taskId);
+        return;
+      }
       send('vg:merge-progress', { taskId, percent: 100 });
       send('vg:merge-done', { taskId, blobUrl, filename, size: made.size, mergedBy: 'js' });
       setTimeout(() => {
@@ -215,6 +277,10 @@ async function mergeTask({ taskId, tracks, outputName }) {
 
   try {
     currentTaskId = taskId;
+    if (isCancelled(taskId)) {
+      cleanup(taskId);
+      return;
+    }
     let vName = null;
     let aName = null;
 
@@ -269,6 +335,14 @@ async function mergeTask({ taskId, tracks, outputName }) {
       filename = filename.replace(/\.(mp4|webm)$/i, '') + '.mkv';
     }
 
+    if (isCancelled(taskId)) {
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch (e) {
+        /* ignore */
+      }
+      return;
+    }
     send('vg:merge-done', { taskId, blobUrl, filename, size: data.length, mergedBy: 'ffmpeg' });
 
     setTimeout(() => {
@@ -279,6 +353,7 @@ async function mergeTask({ taskId, tracks, outputName }) {
       }
     }, 10 * 60 * 1000);
   } catch (e) {
+    if (isCancelled(taskId)) return; // 取消导致的失败不报错，状态已由 SW 置为 cancelled
     const base = String((e && e.message) || e);
     send('vg:merge-fail', {
       taskId,
@@ -310,12 +385,38 @@ const DIRECT_MIN_LANES = 4;
 const DIRECT_MAX_LANES = 12;
 const keyCache = new Map();
 
-async function fetchBytesDirect(url) {
-  const res = await fetch(url, { credentials: 'omit', cache: 'no-store' });
-  if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
-  const buf = await res.arrayBuffer();
-  if (!buf || !buf.byteLength) throw new Error('分片内容为空');
-  return new Uint8Array(buf);
+async function fetchBytesDirect(url, taskId) {
+  const ctrl = new AbortController();
+  if (taskId) {
+    if (isCancelled(taskId)) throw new Error('已取消');
+    let set = inflight.get(taskId);
+    if (!set) {
+      set = new Set();
+      inflight.set(taskId, set);
+    }
+    set.add(ctrl);
+  }
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { credentials: 'omit', cache: 'no-store', signal: ctrl.signal });
+    if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
+    const buf = await res.arrayBuffer();
+    if (!buf || !buf.byteLength) throw new Error('分片内容为空');
+    return new Uint8Array(buf);
+  } catch (e) {
+    if (taskId && isCancelled(taskId)) throw new Error('已取消');
+    if (e && e.name === 'AbortError') throw new Error(`分片请求超时（${Math.round(FETCH_TIMEOUT_MS / 1000)}s）`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (taskId) {
+      const set = inflight.get(taskId);
+      if (set) {
+        set.delete(ctrl);
+        if (!set.size) inflight.delete(taskId);
+      }
+    }
+  }
 }
 
 function hexToBytes(hex) {
@@ -325,11 +426,11 @@ function hexToBytes(hex) {
   return out;
 }
 
-async function decryptDirect(bytes, key) {
+async function decryptDirect(bytes, key, taskId) {
   if (!key || !key.uri || String(key.method || '').toUpperCase() !== 'AES-128') return bytes;
   let kb = keyCache.get(key.uri);
   if (!kb) {
-    kb = await fetchBytesDirect(key.uri);
+    kb = await fetchBytesDirect(key.uri, taskId);
     keyCache.set(key.uri, kb);
   }
   const ck = await crypto.subtle.importKey('raw', kb, { name: 'AES-CBC' }, false, ['decrypt']);
@@ -338,6 +439,7 @@ async function decryptDirect(bytes, key) {
 }
 
 function putSeg(taskId, trackName, index, u8) {
+  if (isCancelled(taskId)) throw new Error('已取消');
   const s = getTaskState(taskId);
   s.bytes += u8.length;
   if (s.bytes > MAX_ACCUM_BYTES) throw new Error('累计体积超过 1.2GB 合并上限');
@@ -354,6 +456,7 @@ function putSeg(taskId, trackName, index, u8) {
     seg.parts.set(0, u8);
   }
   tr.totalBytes += u8.length;
+  lastActivity.set(taskId, Date.now());
 }
 
 async function grabTrackDirect(taskId, name, track, startAt) {
@@ -362,6 +465,9 @@ async function grabTrackDirect(taskId, name, track, startAt) {
   let cursor = startAt || 0;
   let stopped = false;
   let failed = null;
+  let bytesDone = 0;
+
+  lastActivity.set(taskId, Date.now());
 
   let lanes = Math.min(DIRECT_START_LANES, Math.max(total - cursor, 1));
   let active = 0;
@@ -392,13 +498,15 @@ async function grabTrackDirect(taskId, name, track, startAt) {
 
   const fetchWithRetry = async (url, attempt) => {
     try {
-      return await fetchBytesDirect(url);
+      return await fetchBytesDirect(url, taskId);
     } catch (e) {
       const msg = String((e && e.message) || e);
-      if (attempt < 2 && /HTTP (429|500|502|503|504)|Failed to fetch|network|timeout/i.test(msg)) {
+      if (isCancelled(taskId)) throw e;
+      if (attempt < 2 && /HTTP (429|500|502|503|504)|Failed to fetch|network|timeout|超时/i.test(msg)) {
         // 被限流/抖动了：先缩一半，再退避重试同一片
         lanes = Math.max(DIRECT_MIN_LANES, Math.floor(lanes / 2));
         await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        if (isCancelled(taskId)) throw new Error('已取消');
         return fetchWithRetry(url, attempt + 1);
       }
       throw e;
@@ -406,21 +514,26 @@ async function grabTrackDirect(taskId, name, track, startAt) {
   };
 
   const pump = () => {
-    while (!stopped && active < lanes && cursor < total) {
+    while (!stopped && !isCancelled(taskId) && active < lanes && cursor < total) {
       const i = cursor++;
       active += 1;
       const p = (async () => {
         const seg = track.segments[i];
         let bytes = await fetchWithRetry(seg.url, 0);
-        bytes = await decryptDirect(bytes, seg.key);
+        bytes = await decryptDirect(bytes, seg.key, taskId);
         putSeg(taskId, name, seg.index != null ? seg.index : i, bytes);
         winBytes += bytes.length;
+        bytesDone += bytes.length;
       })()
         .then(() => {
           done += 1;
-          send('vg:progress', { taskId, track: name, done, total });
+          send('vg:progress', { taskId, track: name, done, total, bytes: bytesDone });
         })
         .catch((err) => {
+          if (isCancelled(taskId)) {
+            stopped = true;
+            return;
+          }
           // 清单总时长大于实际分片数时，尾片 404 视为正常结束
           if (/HTTP 404/.test(String((err && err.message) || err)) && i >= total - 1) {
             stopped = true;
@@ -440,11 +553,12 @@ async function grabTrackDirect(taskId, name, track, startAt) {
   pump();
   while (running.size) {
     await Promise.race(running);
-    if (stopped) break;
+    if (stopped || isCancelled(taskId)) break;
     adjust();
     pump();
   }
   if (running.size) await Promise.all(running);
+  if (isCancelled(taskId)) throw cancelError();
   if (failed) throw failed;
   return Math.max(done, 0);
 }
@@ -466,14 +580,21 @@ async function runDirectRest(taskId, tracks, filename) {
     }
     await mergeTask({ taskId, tracks: meta, outputName: filename });
   } catch (e) {
-    send('vg:merge-fail', { taskId, message: String((e && e.message) || e) });
+    // 取消是用户主动行为，不当作失败上报（状态已由 SW 置为 cancelled）
+    if (isCancelled(taskId) || (e && e.cancelled)) {
+      cleanup(taskId);
+      return;
+    }
+    send('vg:merge-fail', { taskId, stage: 'fetch', message: String((e && e.message) || e) });
     cleanup(taskId);
   }
 }
 
 async function startDirectFetch({ taskId, tracks, filename }) {
   cleanup(taskId);
+  cancelled.delete(taskId); // 新任务 id 不复用；清掉同名残留，避免刚创建就被判成已取消
   state.set(taskId, { bytes: 0 });
+  lastActivity.set(taskId, Date.now());
   const video = tracks && tracks.video;
   if (!video || !video.segments || !video.segments.length) {
     return { ok: false, error: '没有可下载的视频分片' };
@@ -481,17 +602,30 @@ async function startDirectFetch({ taskId, tracks, filename }) {
 
   try {
     if (video.init && video.init.url) {
-      putSeg(taskId, 'video', -1, await fetchBytesDirect(video.init.url));
+      putSeg(taskId, 'video', -1, await fetchBytesDirect(video.init.url, taskId));
     }
     // 音频轨的 init（EXT-X-MAP）也必须先写进去，否则拼出来的 a.mp4 没有 moov，ffmpeg 读不了
     const audioTrack = tracks && tracks.audio;
     if (audioTrack && audioTrack.init && audioTrack.init.url) {
-      putSeg(taskId, 'audio', -1, await fetchBytesDirect(audioTrack.init.url));
+      putSeg(taskId, 'audio', -1, await fetchBytesDirect(audioTrack.init.url, taskId));
     }
     const first = video.segments[0];
-    putSeg(taskId, 'video', first.index != null ? first.index : 0, await decryptDirect(await fetchBytesDirect(first.url), first.key));
-    send('vg:progress', { taskId, track: 'video', done: 1, total: video.segments.length });
+    putSeg(
+      taskId,
+      'video',
+      first.index != null ? first.index : 0,
+      await decryptDirect(await fetchBytesDirect(first.url, taskId), first.key, taskId)
+    );
+    send('vg:progress', { taskId, track: 'video', done: 1, total: video.segments.length, bytes: 0 });
   } catch (e) {
+    // 取消要如实报给 SW，否则它会误以为直连不可用、退回页面取流再抓一遍
+    const isCancel = isCancelled(taskId) || (e && e.cancelled);
+    if (isCancel) {
+      markCancel(taskId);
+      return { ok: true, cancelled: true };
+    }
+    // 直连失败：只清缓存，不能把 taskId 记成"已取消"——SW 还要用同一个 taskId 走页面取流，
+    // 记成已取消会让后续 vg:chunk 全部被丢弃。停滞计时保留，由页面分片来续命。
     cleanup(taskId);
     return { ok: false, error: String((e && e.message) || e) };
   }
@@ -507,6 +641,7 @@ const fileTasks = new Map(); // taskId -> { chunks: [{offset, u8}], bytes }
 
 function fileBegin(taskId) {
   fileTasks.set(taskId, { chunks: [], bytes: 0 });
+  lastActivity.set(taskId, Date.now());
 }
 
 function fileChunk(taskId, offset, u8) {
@@ -514,6 +649,7 @@ function fileChunk(taskId, offset, u8) {
   if (!st) return { ok: false, error: '任务已结束' };
   st.chunks.push({ offset: Number(offset) || 0, u8 });
   st.bytes += u8.length;
+  lastActivity.set(taskId, Date.now());
   if (st.bytes > MAX_ACCUM_BYTES) {
     fileTasks.delete(taskId);
     return { ok: false, error: '累计体积超过 1.2GB 上限' };
@@ -535,6 +671,7 @@ function fileFinish(taskId, filename, mime) {
   const size = blob.size;
   const blobUrl = URL.createObjectURL(blob);
   fileTasks.delete(taskId);
+  lastActivity.delete(taskId);
   setTimeout(() => {
     try {
       URL.revokeObjectURL(blobUrl);
@@ -558,12 +695,37 @@ function downloadText({ filename, content }) {  const blob = new Blob([`\ufeff${
   return { ok: true, blobUrl: url, filename };
 }
 
+// ---------- 停滞自检 ----------
+// 源站把连接挂住、或页面被后台节流不再转发分片时，没有超时就会永远停在"抓取分片"。
+// 这里以"多久没有新分片落袋"为判据自己收摊，并明确告诉用户原因，而不是静默挂着。
+setInterval(() => {
+  const now = Date.now();
+  for (const [taskId, at] of lastActivity) {
+    if (isCancelled(taskId)) {
+      lastActivity.delete(taskId);
+      continue;
+    }
+    if (now - at < STALL_LIMIT_MS) continue;
+    lastActivity.delete(taskId);
+    markCancel(taskId);
+    send('vg:merge-fail', {
+      taskId,
+      stage: 'fetch',
+      message: `抓取停滞：${Math.round(STALL_LIMIT_MS / 1000)} 秒没有取回新分片，已中止（可重试或换清晰度）`
+    });
+  }
+}, 5000);
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.ch !== CH) return;
   const p = msg.payload || {};
 
   switch (msg.type) {
     case 'vg:chunk': {
+      if (isCancelled(p.taskId)) {
+        sendResponse({ ok: true });
+        return false;
+      }
       try {
         const s = getTaskState(p.taskId);
         const track = p.track === 'audio' ? 'audio' : 'video';
@@ -571,7 +733,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         s.bytes += u8.length;
         if (s.bytes > MAX_ACCUM_BYTES) {
           cleanup(p.taskId);
-          send('vg:merge-fail', { taskId: p.taskId, message: '累计体积超过 1.2GB 合并上限' });
+          send('vg:merge-fail', { taskId: p.taskId, stage: 'fetch', message: '累计体积超过 1.2GB 合并上限' });
           break;
         }
         const tr = getTrack(p.taskId, track);
@@ -586,9 +748,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           seg.parts.set(p.part || 0, u8);
         }
         tr.totalBytes += u8.length;
+        lastActivity.set(p.taskId, Date.now());
       } catch (e) {
         cleanup(p.taskId);
-        send('vg:merge-fail', { taskId: p.taskId, message: `分片接收失败：${(e && e.message) || e}` });
+        send('vg:merge-fail', { taskId: p.taskId, stage: 'fetch', message: `分片接收失败：${(e && e.message) || e}` });
       }
       sendResponse({ ok: true });
       return false;
@@ -607,8 +770,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
     }
 
-    case 'vg:merge-cancel': {
-      cleanup(p.taskId);
+    case 'vg:merge-cancel':
+    case 'vg:cancel-task': {
+      markCancel(p.taskId);
       if (ffmpeg && ffmpeg.loaded) {
         try {
           ffmpeg.terminate();
@@ -618,6 +782,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         ffmpeg = null;
         ffmpegLoading = null;
       }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    case 'vg:watch-task': {
+      // SW 建完任务就报一次，这里开始计时：即便之后 SW 被回收，也能判定"抓片停滞"
+      cancelled.delete(p.taskId);
+      lastActivity.set(p.taskId, Date.now());
       sendResponse({ ok: true });
       return false;
     }

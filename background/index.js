@@ -22,6 +22,10 @@ import { ensureOffscreen, waitOffscreenReady } from './offscreen.js';
 
 const resolvedCache = new Map(); // candidateId -> { candidate, parsed, ts }
 const progressBuf = new Map();
+// 本 SW 会话里见过的任务 id：避免每条进度消息都去 storage 读一次；
+// terminalTasks 里的 id 不再接受任何进度，防止已取消/已失败的任务被迟到消息"复活"。
+const knownTasks = new Set();
+const terminalTasks = new Set();
 
 // ---------- 基础工具 ----------
 
@@ -88,7 +92,7 @@ async function flushProgress(taskId) {
   if (!buf) return;
   const t = await tasks.get(taskId);
   if (!t) return;
-  await tasks.update(taskId, { progress: Object.assign({}, t.progress || {}, buf) });
+  await tasks.update(taskId, { progress: Object.assign({}, t.progress || {}, buf), lastProgressAt: Date.now() });
 }
 
 // ---------- 解析 ----------
@@ -269,6 +273,7 @@ async function startDirect(cand) {
     updatedAt: Date.now()
   };
   await tasks.create(task);
+  knownTasks.add(task.id);
   rememberFilename(cand.url, filename);
   const downloadId = await chrome.downloads.download({
     url: cand.url,
@@ -302,22 +307,11 @@ async function startProxyDownload(cand, why) {
     reason: why || ''
   };
   await tasks.create(task);
+  knownTasks.add(task.id);
   await ensureOffscreen();
+  // 交给 offscreen 起停滞计时：SW 随时可能被回收，靠这里的定时器不可靠
+  chrome.runtime.sendMessage(envelope(T.WATCH_TASK, { taskId: task.id })).catch(() => {});
   await chrome.runtime.sendMessage(envelope(T.FILE_BEGIN, { taskId: task.id }));
-
-  // 页面永远不发完成信号（被关闭/被卸载）时兜底，避免任务一直挂在「抓取中」
-  setTimeout(
-    async () => {
-      const t = await tasks.get(task.id);
-      if (t && t.status === 'fetching') {
-        await tasks.update(task.id, {
-          status: 'failed',
-          error: { stage: 'fetch', message: '页面取流超时（10 分钟内没有收到完成信号）' }
-        });
-      }
-    },
-    10 * 60 * 1000
-  );
 
   try {
     await sendTab(cand.tabId, cand.frameId, T.FETCH_FILE, { taskId: task.id, url: cand.url });
@@ -384,7 +378,9 @@ async function startManifestFlow(payload) {
     updatedAt: Date.now()
   };
   await tasks.create(task);
+  knownTasks.add(task.id);
   await waitOffscreenReady();
+  chrome.runtime.sendMessage(envelope(T.WATCH_TASK, { taskId: task.id })).catch(() => {});
 
   // 通道 A：offscreen 用扩展权限直连抓分片（不经页面、不走 base64 中转）。
   // 先抓 init + 第一片做探测，失败立刻返回，下面退回通道 B。
@@ -398,8 +394,7 @@ async function startManifestFlow(payload) {
   }
 
   if (direct && direct.ok) {
-    armFetchTimeout(task.id);
-    return { taskId: task.id, via: 'direct' };
+    return { taskId: task.id, via: 'direct', cancelled: !!direct.cancelled };
   }
 
   // 通道 B：页面身份取流（带 Cookie/Referer，绕开直连拿不到的场景）
@@ -412,26 +407,12 @@ async function startManifestFlow(payload) {
     });
     throw e;
   }
-  armFetchTimeout(task.id);
   return { taskId: task.id, via: 'page' };
 }
 
-// 抓取阶段兜底：10 分钟还没进入合并，标记失败，避免任务永远卡在 fetching
-function armFetchTimeout(taskId, ms) {
-  setTimeout(async () => {
-    try {
-      const t = await tasks.get(taskId);
-      if (t && t.status === 'fetching') {
-        await tasks.update(taskId, {
-          status: 'failed',
-          error: { stage: 'fetch', message: '抓取超时（10 分钟未完成），可重试' }
-        });
-      }
-    } catch (e) {
-      /* ignore */
-    }
-  }, ms || 10 * 60 * 1000);
-}
+// 抓取阶段不在这里设固定超时了：短视频 10 分钟够，长视频会被误判成失败，
+// 而正常抓取期间 SW 又可能被回收、定时器直接丢失。
+// 改成由 offscreen 按"多久没有新分片落袋"判定停滞（见 offscreen 的停滞自检）。
 
 // ---------- 直链内容类型校验 ----------
 // 有些候选的 URL 看着像 mp4，实际返回清单/JSON/错误页，落盘就变成 .txt。
@@ -523,6 +504,21 @@ if (chrome.downloads.onDeterminingFilename) {
 
 // ---------- 消息处理 ----------
 
+// 取消一个任务：三条通道都要断（页面 abortSet、offscreen 在途 fetch、浏览器下载），
+// 只改状态的话抓取会继续跑，用户看到的"已取消"就是假的。
+async function cancelTaskById(taskId) {
+  const t = await tasks.get(taskId);
+  if (!t) return null;
+  if (['done', 'failed', 'cancelled'].includes(t.status)) return { status: t.status };
+  progressBuf.delete(taskId);
+  terminalTasks.add(taskId);
+  await tasks.update(taskId, { status: 'cancelled', cancelledAt: Date.now(), error: null });
+  if (t.tabId != null) sendTab(t.tabId, t.frameId, T.ABORT_TASK, { taskId }).catch(() => {});
+  if (t.downloadId != null) chrome.downloads.cancel(t.downloadId).catch(() => {});
+  chrome.runtime.sendMessage(envelope(T.CANCEL_TASK, { taskId })).catch(() => {});
+  return { status: 'cancelled' };
+}
+
 async function handleMessage(msg, sender) {
   const p = msg.payload || {};
 
@@ -550,7 +546,22 @@ async function handleMessage(msg, sender) {
     }
 
     case T.PROGRESS: {
-      if (p.taskId) queueProgress(p.taskId, p.track, p.done, p.total);
+      if (!p.taskId || !p.track) return null;
+      if (terminalTasks.has(p.taskId)) return null;
+      if (!knownTasks.has(p.taskId)) {
+        const t = await tasks.get(p.taskId);
+        knownTasks.add(p.taskId);
+        if (!t) {
+          terminalTasks.add(p.taskId);
+          return null;
+        }
+        if (['done', 'failed', 'cancelled'].includes(t.status)) {
+          terminalTasks.add(p.taskId);
+          return null;
+        }
+      }
+      queueProgress(p.taskId, p.track, p.done, p.total);
+      if (p.bytes) queueProgress(p.taskId, 'bytes', p.bytes, 0);
       return null;
     }
 
@@ -575,6 +586,7 @@ async function handleMessage(msg, sender) {
     case T.STREAM_ERROR: {
       const t = await tasks.get(p.taskId);
       if (!t) return null;
+      terminalTasks.add(p.taskId);
       if (p.aborted) {
         await tasks.update(p.taskId, { status: 'cancelled' });
       } else {
@@ -622,9 +634,10 @@ async function handleMessage(msg, sender) {
     }
 
     case T.MERGE_FAIL: {
+      terminalTasks.add(p.taskId);
       await tasks.update(p.taskId, {
         status: 'failed',
-        error: { stage: 'merge', message: p.message || '合并失败' }
+        error: { stage: p.stage || 'merge', message: p.message || '合并失败' }
       });
       return null;
     }
@@ -680,6 +693,7 @@ async function handleMessage(msg, sender) {
     case T.FILE_FAIL: {
       const t = await tasks.get(p.taskId);
       if (!t) return null;
+      terminalTasks.add(p.taskId);
       if (p.aborted) {
         await tasks.update(p.taskId, { status: 'cancelled' });
       } else {
@@ -698,7 +712,11 @@ async function handleMessage(msg, sender) {
       // 若该 tab 里没有内容脚本（典型：重载扩展后旧页面没刷新），先补注入再重扫。
       const ready = await ensureContentInjected(tabId).catch(() => false);
       if (ready) chrome.tabs.sendMessage(tabId, envelope(T.RESCAN, {})).catch(() => {});
-      return { candidates: await candidates.listForTab(tabId), contentReady: ready };
+      return {
+        candidates: await candidates.listForTab(tabId),
+        contentReady: ready,
+        blocked: await candidates.blockedCount(tabId)
+      };
     }
 
     case T.UI_PROBE_MEDIA: {
@@ -777,20 +795,36 @@ async function handleMessage(msg, sender) {
     case T.UI_TASKS:
       return { tasks: await tasks.list() };
 
-    case T.UI_CANCEL: {
-      const t = await tasks.get(p.taskId);
-      if (!t) return null;
-      await tasks.update(p.taskId, { status: 'cancelled' });
-      if (t.tabId != null) sendTab(t.tabId, t.frameId, T.ABORT_TASK, { taskId: p.taskId }).catch(() => {});
-      if (t.downloadId != null) chrome.downloads.cancel(t.downloadId).catch(() => {});
-      await ensureOffscreen();
-      chrome.runtime.sendMessage(envelope(T.MERGE_CANCEL, { taskId: p.taskId })).catch(() => {});
+    case T.UI_CANCEL:
+      return cancelTaskById(p.taskId);
+
+    case T.UI_REMOVE_TASK: {
+      await tasks.remove(p.taskId);
+      knownTasks.delete(p.taskId);
+      terminalTasks.delete(p.taskId);
+      progressBuf.delete(p.taskId);
       return null;
     }
 
     case T.UI_CLEAR_TASKS:
       await tasks.removeFinished();
       return null;
+
+    case T.UI_CLEAR_ALL: {
+      // 先真正取消还在跑的任务，再抹记录：只删记录会留下"界面上看不见、后台还在抓"的下载
+      const list = await tasks.list();
+      let cancelled = 0;
+      for (const t of list) {
+        if (['done', 'failed', 'cancelled'].includes(t.status)) continue;
+        const r = await cancelTaskById(t.id);
+        if (r && r.status === 'cancelled') cancelled += 1;
+      }
+      await tasks.clearAll();
+      knownTasks.clear();
+      terminalTasks.clear();
+      progressBuf.clear();
+      return { cleared: list.length, cancelled };
+    }
 
     case T.UI_OPEN_PANEL:
       await chrome.tabs.create({ url: chrome.runtime.getURL('ui/panel/index.html') });
@@ -822,7 +856,9 @@ const HANDLED = new Set([
   T.UI_DOWNLOAD_SUBTITLE,
   T.UI_TASKS,
   T.UI_CANCEL,
+  T.UI_REMOVE_TASK,
   T.UI_CLEAR_TASKS,
+  T.UI_CLEAR_ALL,
   T.UI_OPEN_PANEL
 ]);
 
@@ -1140,11 +1176,13 @@ chrome.downloads.onChanged.addListener(async (delta) => {
   const t = list.find((x) => x.downloadId === delta.id);
   if (!t) return;
   if (delta.state.current === 'complete') {
+    terminalTasks.add(t.id);
     await tasks.update(t.id, {
       status: 'done',
       outputPath: (delta.filename && delta.filename.current) || t.filename
     });
   } else if (delta.state.current === 'interrupted') {
+    terminalTasks.add(t.id);
     await tasks.update(t.id, {
       status: 'failed',
       error: { stage: 'download', message: '下载被中断' }
@@ -1235,9 +1273,29 @@ async function ensureContentInjected(tabId) {
 // 调试入口：SW 控制台可直接调用
 globalThis.__vgReinject = reinjectOpenTabs;
 
+// 收尾"没人推进"的旧任务，并顺手把可能还活着的残留抓取真的 abort 掉。
+// 只标状态不动手的话，残留的 offscreen 循环会继续吃流量，而界面上已经没有取消入口了。
+async function sweepStaleTasks() {
+  let ids = [];
+  try {
+    ids = await tasks.failStale();
+  } catch (e) {
+    return;
+  }
+  for (const id of ids) {
+    terminalTasks.add(id);
+    chrome.runtime.sendMessage(envelope(T.CANCEL_TASK, { taskId: id })).catch(() => {});
+  }
+}
+
 chrome.runtime.onInstalled.addListener(() => {
+  sweepStaleTasks();
   reinjectOpenTabs();
 });
 chrome.runtime.onStartup.addListener(() => {
+  sweepStaleTasks();
   reinjectOpenTabs();
 });
+
+// SW 每次被唤醒也顺带做一次：扩展重载后旧任务没有人推进，界面会一直显示"抓取分片"
+sweepStaleTasks();

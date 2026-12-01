@@ -123,10 +123,10 @@ No data leaves your device. Candidate URLs and task progress live in session sto
 5. 点 M3U8 卡片的"解析"，进入清晰度选择页，选一档 → "开始下载"，完成后得到一个可播放的 mp4。
 
 说明：
-· 扩展不区分站点，靠 webRequest 只读观察识别媒体地址，没有任何站点白名单/黑名单逻辑，唯一例外是按商店政策屏蔽了 YouTube。
+· 扩展不区分站点，靠 webRequest 只读观察识别媒体地址，没有任何站点白名单/黑名单逻辑，唯一例外是按商店政策屏蔽了 YouTube（命中后直接不显示，并在面板上计数提示）。
 · DRM 内容（Widevine/PlayReady/CENC）会被主动拒绝并提示，不提供解密。
 · 全部处理在本地完成，不联网上传；无遥测、无账号。
-· 合并用打包内的 ffmpeg.wasm；`public/ffmpeg/814.ffmpeg.js` 中出现的 unpkg 默认地址未被使用——调用时 `offscreen/offscreen.js` 显式传入包内的 coreURL/wasmURL。
+· 合并用打包内的 ffmpeg.wasm；核心文件 `ffmpeg-core.js` / `ffmpeg-core.wasm` 与 wrapper 都在包内，`offscreen/offscreen.js` 显式传入包内路径。包内不含任何远程 URL —— 已移除 wrapper 里的 CDN 默认地址，且 CSP 为 `script-src 'self'`，物理上无法加载外部脚本。
 ```
 
 ---

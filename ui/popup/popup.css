@@ -192,3 +192,27 @@ button:disabled {
   color: #ff8a8e;
   font-size: 12px;
 }
+.titem + .titem {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+button.danger {
+  color: #ff9ea1;
+  border-color: #5a2b2e;
+  background: #2a1d20;
+  padding: 3px 8px;
+}
+button.danger:hover {
+  border-color: #8d3d42;
+}
+button.small {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+.taskbar .progress {
+  margin-top: 5px;
+}
+.taskbar .row.space + .titem {
+  margin-top: 6px;
+}

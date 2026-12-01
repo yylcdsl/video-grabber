@@ -1,8 +1,9 @@
 // 候选媒体存储（storage.session，随浏览器会话存在，SW 被杀不丢）。
 
-import { scoreCandidate, isAllowedKind, isFragmentUrl } from '../core/detect.js';
+import { scoreCandidate, isAllowedKind, isFragmentUrl, isStoreProhibited } from '../core/detect.js';
 
 const PREFIX = 'cand:';
+const BLOCK_PREFIX = 'blk:';
 const MAX_PER_TAB = 300;
 
 function hash(str) {
@@ -51,12 +52,17 @@ async function addInner(tabId, frameId, items) {
   const list = await readTab(tabId);
   const byUrl = new Map(list.map((c) => [`${c.kind}|${c.url}`, c]));
   const fresh = [];
+  let blocked = 0;
 
   // 按类型限流，防止分片/预览文件刷爆列表
   const CAPS = { mp4: 8, webm: 6, mov: 6, mkv: 6, ts: 6, m3u8: 20, mpd: 20, vtt: 20, srt: 20 };
   const counts = {};
   for (const c of list) counts[c.kind] = (counts[c.kind] || 0) + 1;
   for (const item of items) {
+    if (isStoreProhibited(item.url || '')) {
+      blocked += 1; // 商店政策屏蔽的站点：不进列表，只计数用于提示
+      continue;
+    }
     if (!isAllowedKind(item.kind)) continue; // 分片/音频等不进列表
     if (isFragmentUrl(item.url || '')) continue; // init/seg 分片没有独立下载价值
     const k = `${item.kind}|${item.url}`;
@@ -86,7 +92,21 @@ async function addInner(tabId, frameId, items) {
   }
   const merged = list.concat(fresh);
   await writeTab(tabId, merged);
+  if (blocked) await bumpBlocked(tabId, blocked);
   return fresh;
+}
+
+async function bumpBlocked(tabId, n) {
+  const key = BLOCK_PREFIX + tabId;
+  const got = await chrome.storage.session.get(key);
+  await chrome.storage.session.set({ [key]: (got[key] || 0) + n });
+}
+
+export async function blockedCount(tabId) {
+  if (tabId == null || tabId < 0) return 0;
+  const key = BLOCK_PREFIX + tabId;
+  const got = await chrome.storage.session.get(key);
+  return got[key] || 0;
 }
 
 export async function listForTab(tabId) {
@@ -150,5 +170,5 @@ export function clear(tabId) {
 }
 
 async function clearInner(tabId) {
-  await chrome.storage.session.remove(PREFIX + tabId);
+  await chrome.storage.session.remove([PREFIX + tabId, BLOCK_PREFIX + tabId]);
 }

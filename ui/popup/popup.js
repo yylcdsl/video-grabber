@@ -101,11 +101,15 @@ async function refresh() {
     const list = data.candidates || [];
     currentList = list;
     const noContent = data.contentReady === false;
+    const blocked = data.blocked || 0;
+    const blockNote = blocked ? `（已按商店政策屏蔽 ${blocked} 个 YouTube 资源）` : '';
     $('status').textContent = list.length
-      ? `检测到 ${list.length} 个媒体候选`
+      ? `检测到 ${list.length} 个媒体候选${blockNote}`
       : noContent
         ? '页面未注入嗅探脚本（扩展刚重载过），已尝试自动补注入；仍为空请刷新本页'
-        : '本页暂未检测到视频流，先播放视频再打开本面板';
+        : blocked
+          ? `已按商店政策屏蔽 ${blocked} 个 YouTube 资源，本页无其他可下载媒体`
+          : '本页暂未检测到视频流，先播放视频再打开本面板';
     const container = $('list');
     container.replaceChildren(...list.map(renderCard));
     probeDirectCandidates(list);
@@ -414,36 +418,125 @@ function taskPercent(t) {
   if (t.status === 'merging') return p.mergePercent || 0;
   if (t.status === 'downloading' || t.status === 'done') return 100;
   const tracks = ['video', 'audio', 'file'].filter((k) => p[k] && p[k].total);
-  if (!tracks.length) return 0;
+  if (!tracks.length) return t.status === 'cancelled' ? 100 : 0;
   const done = tracks.reduce((s, k) => s + (p[k].done || 0), 0);
   const total = tracks.reduce((s, k) => s + (p[k].total || 0), 0);
   return total ? Math.round((done / total) * 100) : 0;
 }
 
+// 抓取阶段的具体进度：视频/音频各抓了多少片、总共抓回多少字节。
+// 「一直卡在抓取分片」时，这行数字是唯一能看出来到底动没动的信息。
+function taskDetail(t) {
+  const p = t.progress || {};
+  if (t.status === 'fetching') {
+    const parts = [];
+    for (const [k, label] of [
+      ['video', '视频'],
+      ['audio', '音频']
+    ]) {
+      const q = p[k];
+      if (q && q.total) parts.push(`${label} ${q.done}/${q.total} 片`);
+    }
+    const f = p.file;
+    if (f && f.done) parts.push(`${fmtSize(f.done)}${f.total ? ` / ${fmtSize(f.total)}` : ''}`);
+    const b = p.bytes;
+    if (b && b.done) parts.push(`共 ${fmtSize(b.done)}`);
+    return parts.join(' · ') || '等待首个分片…';
+  }
+  if (t.status === 'merging') return `合并 ${p.mergePercent || 0}%`;
+  if (t.size) return fmtSize(t.size);
+  return '';
+}
+
+const ACTIVE_STATUS = ['queued', 'fetching', 'merging', 'downloading'];
+
+// 错误信息的阶段别直接甩英文键名给用户看
+function stageLabel(s) {
+  return { fetch: '抓取', merge: '合并', download: '落盘' }[s] || s || '';
+}
+
+function renderTaskRow(t) {
+  const box = el('div', 'titem');
+  const row = el('div', 'row space');
+  const left = el('div', 'row');
+  left.append(el('span', 'strong', t.title ? t.title.slice(0, 22) : '下载任务'));
+  left.append(el('span', 'muted', statusText(t)));
+  row.append(left);
+
+  if (ACTIVE_STATUS.includes(t.status)) {
+    const btn = el('button', 'danger', '取消');
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = '取消中…';
+      try {
+        await call('vg:ui:cancel', { taskId: t.id });
+      } catch (e) {
+        /* 失败就让它继续跑 */
+      }
+      await pollTask();
+    });
+    row.append(btn);
+  } else {
+    // 已结束的任务没有可取消的了，这里只给个清掉记录的入口
+    const btn = el('button', 'ghost', '清除');
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await call('vg:ui:remove-task', { taskId: t.id });
+      } catch (e) {
+        /* ignore */
+      }
+      await pollTask();
+    });
+    row.append(btn);
+  }
+  box.append(row);
+
+  const prog = el('div', 'progress');
+  const inner = document.createElement('i');
+  inner.style.width = `${taskPercent(t)}%`;
+  prog.append(inner);
+  box.append(prog);
+
+  const detail = taskDetail(t);
+  if (detail) box.append(el('div', 'muted', detail));
+  if (t.error) box.append(el('div', 'err', `${stageLabel(t.error.stage)}：${t.error.message}`));
+  return box;
+}
+
 async function pollTask() {
   try {
     const data = await call('vg:ui:tasks');
-    const list = data.tasks || [];
+    const all = data.tasks || [];
+    const list = all.slice(0, 4);
     const bar = $('taskBar');
     bar.replaceChildren();
     if (!list.length) {
       bar.classList.add('hidden');
       return;
     }
-    const t = list[0];
     bar.classList.remove('hidden');
-    const row = el('div', 'row space');
-    row.append(el('span', 'strong', t.title ? t.title.slice(0, 24) : '下载任务'));
-    row.append(el('span', 'muted', statusText(t)));
-    bar.append(row);
 
-    const prog = el('div', 'progress');
-    const inner = document.createElement('i');
-    inner.style.width = `${taskPercent(t)}%`;
-    prog.append(inner);
-    bar.append(prog);
+    const active = all.filter((t) => ACTIVE_STATUS.includes(t.status)).length;
+    const head = el('div', 'row space');
+    head.append(el('span', 'muted', active ? `下载任务 · ${active} 个进行中` : '下载任务'));
+    const clr = el('button', 'ghost small', '全部清除');
+    clr.addEventListener('click', async () => {
+      const tip = active ? '清除全部任务记录？进行中的会先被取消。' : '清除全部任务记录？';
+      if (!window.confirm(tip)) return;
+      clr.disabled = true;
+      clr.textContent = '清除中…';
+      try {
+        await call('vg:ui:clear-all-tasks');
+      } catch (e) {
+        /* ignore */
+      }
+      await pollTask();
+    });
+    head.append(clr);
+    bar.append(head);
 
-    if (t.error) bar.append(el('div', 'err', `${t.error.stage}: ${t.error.message}`));
+    for (const t of list) bar.append(renderTaskRow(t));
   } catch (e) {
     /* ignore */
   }

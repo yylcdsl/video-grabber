@@ -105,6 +105,28 @@ export function isAllowedKind(kind) {
   return ALLOWED_KINDS.has(kind);
 }
 
+// 商店合规开关：Chrome 商店的禁止商品条款点名了 YouTube 下载。
+// STORE_BUILD=true 时直接屏蔽相关主机，保证「商店文案说的限制」与代码行为一致；
+// 自用版把它改成 false 即可放开（不随商店包发布）。
+export const STORE_BUILD = true;
+const PROHIBITED_HOSTS = [
+  'youtube.com',
+  'youtube-nocookie.com',
+  'youtu.be',
+  'googlevideo.com',
+  'ytimg.com'
+];
+
+export function isStoreProhibited(url) {
+  if (!STORE_BUILD) return false;
+  try {
+    const host = new URL(url, 'https://x.invalid/').hostname.toLowerCase();
+    return PROHIBITED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
 export function isMediaKind(kind) {
   return MEDIA_KINDS.has(kind);
 }

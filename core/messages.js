@@ -42,6 +42,11 @@ export const T = {
   MERGE_FAIL: 'vg:merge-fail',
   DOWNLOAD_TEXT: 'vg:download-text',
   DOWNLOAD_FILE: 'vg:download-file',
+  // 取消任务：offscreen 收到后立刻中断在途 fetch、丢弃已攒数据，合并中的则终止 ffmpeg。
+  // MERGE_CANCEL 是旧名，两个字符串 offscreen 都接，避免历史页面/缓存里的旧消息失效。
+  CANCEL_TASK: 'vg:cancel-task',
+  // 告诉 offscreen「这个任务开始抓了」：它据此起停滞计时，SW 被回收也不会漏判卡死
+  WATCH_TASK: 'vg:watch-task',
   MERGE_CANCEL: 'vg:merge-cancel',
   WARMUP: 'vg:warmup',
   // 页面身份整文件下载
@@ -61,7 +66,9 @@ export const T = {
   UI_START: 'vg:ui:start',
   UI_TASKS: 'vg:ui:tasks',
   UI_CANCEL: 'vg:ui:cancel',
+  UI_REMOVE_TASK: 'vg:ui:remove-task',
   UI_CLEAR_TASKS: 'vg:ui:clear-tasks',
+  UI_CLEAR_ALL: 'vg:ui:clear-all-tasks',
   UI_OPEN_PANEL: 'vg:ui:open-panel',
   UI_DOWNLOAD_SUBTITLE: 'vg:ui:download-subtitle'
 };

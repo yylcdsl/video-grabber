@@ -491,16 +491,27 @@
     }
   }
 
+  // 单片超时：CDN 挂住连接时 fetch 不会自己结束，
+  // 没有超时在页面上就表现为"一直在抓取分片"，且取消也只能干等。
+  const SEG_TIMEOUT_MS = 30000;
+
   async function fetchBytes(url, attempts = 2) {
     let lastErr = null;
     for (let i = 0; i < attempts; i++) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), SEG_TIMEOUT_MS);
       try {
-        const res = await pageFetch(url);
+        const res = await pageFetch(url, { signal: ac.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return new Uint8Array(await res.arrayBuffer());
       } catch (e) {
-        lastErr = e;
+        lastErr =
+          e && e.name === 'AbortError'
+            ? new Error(`分片请求超时（${Math.round(SEG_TIMEOUT_MS / 1000)}s）`)
+            : e;
         await sleep0();
+      } finally {
+        clearTimeout(timer);
       }
     }
     throw lastErr || new Error('抓取失败');
@@ -510,10 +521,19 @@
   // 而不是被拦下来的 HTML 错误页或 JSON，避免"解析结果为空"这种看不出原因的情况。
   async function fetchText(url, expect) {
     let res;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), SEG_TIMEOUT_MS);
     try {
-      res = await pageFetch(url, { cache: 'no-store' });
+      res = await pageFetch(url, { cache: 'no-store', signal: ac.signal });
     } catch (e) {
-      throw new Error(`取清单请求失败（可能被 CORS/CSP 拦截）：${(e && e.message) || e}`);
+      const timedOut = e && e.name === 'AbortError';
+      throw new Error(
+        timedOut
+          ? `取清单超时（${Math.round(SEG_TIMEOUT_MS / 1000)}s 没有响应）`
+          : `取清单请求失败（可能被 CORS/CSP 拦截）：${(e && e.message) || e}`
+      );
+    } finally {
+      clearTimeout(timer);
     }
     const ct = res.headers.get('content-type') || '';
     let text = '';
