@@ -87,6 +87,10 @@ LIMITS
 
 裁法：`Win + Shift + S` 框选弹窗矩形 → 缩放到 1280×800，不要留黑边、不要带浏览器标题栏以外的大片空白。
 
+尺寸归一：区域框不准时，用 `pwsh tools/shot-fit.ps1 -In .\shot1.png -Out .\store-1.png`（等比缩放 + 居中 + 与界面同色的留白，输出精确 1280×800）。
+
+想要更干净的界面图：在标签页里直接打开 `chrome-extension://<扩展ID>/popup.html`（ID 见 `chrome://extensions`），弹窗 UI 会以页面形式铺开，截图后再归一；比截工具栏弹窗更容易凑满 1280×800。
+
 ## 六、认证备注（Notes for certification，两平台通用）
 
 ```
