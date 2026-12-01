@@ -29,7 +29,7 @@
 · 分片流：HLS（m3u8）与 DASH（mpd），自动解析清单，列出各档分辨率与时长，支持选择清晰度
 · 字幕：页面内嵌 track、网络 vtt / srt、HLS 内嵌字幕，统一另存为 srt
 · 预览：候选卡片内可直接播放，先确认是不是你要的那条再下载
-· 合并：分片下载完成后在本机拼成完整文件。结构合规的 fMP4 走纯 JS 拼接 / 重封装，老式 TS 分片按原样拼接为 `.ts`
+· 合并：分片下载完成后在本机拼成完整文件。结构合规的 fMP4 走纯 JS 拼接 / 重封装；老式 TS 分片在本机转封装为 mp4（内置纯 JS 实现，H.264 可用；源不是 H.264 时保留 `.ts`）
 
 【怎么用】
 1. 打开网页并播放视频，工具栏图标的角标会显示嗅探到的候选数量
@@ -64,7 +64,7 @@ What it does
 · Segmented streams: HLS (m3u8) and DASH (mpd) — parses the manifest, shows each quality with duration, lets you pick one.
 · Subtitles: page tracks, network vtt/srt, and HLS embedded subtitles, exported as .srt.
 · Preview: play a candidate inline before downloading.
-· Merge: segments are joined locally — standards-compliant fMP4 is spliced or repackaged with pure JS, legacy TS segments are concatenated as-is into a `.ts` file.
+· Merge: segments are joined locally — standards-compliant fMP4 is spliced or repackaged with pure JS, and legacy TS segments are remuxed to mp4 in the browser (pure JS, H.264 only; kept as `.ts` for other codecs).
 
 How to use
 1. Open a page and play the video; the toolbar badge shows how many candidates were found.
@@ -126,7 +126,7 @@ No data leaves your device. Candidate URLs and task progress live in session sto
 · 扩展不区分站点，靠 webRequest 只读观察识别媒体地址，没有任何站点白名单/黑名单逻辑，唯一例外是按商店政策屏蔽了 YouTube（命中后直接不显示，并在面板上计数提示）。
 · DRM 内容（Widevine/PlayReady/CENC）会被主动拒绝并提示，不提供解密。
 · 全部处理在本地完成，不联网上传；无遥测、无账号。
-· 合并全部在本地用纯 JS + Blob 完成，包内不含任何第三方二进制或 wasm 依赖，也不含远程 URL；CSP 为 `script-src 'self'`，物理上无法加载外部脚本。
+· 合并全部在本地用纯 JS + Blob 完成（TS 转封装用的是随包内置的 Apache-2.0 开源 JS 库，不从网络加载），包内不含任何第三方二进制或 wasm 依赖，也不含远程 URL；CSP 为 `script-src 'self'`，物理上无法加载外部脚本。
 ```
 
 ---

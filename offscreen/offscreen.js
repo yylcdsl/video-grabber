@@ -134,6 +134,61 @@ function collectTrack(taskId, track) {
   return { init: tr.init || null, segments };
 }
 
+function hasAscii(u8, text) {
+  const n = text.length;
+  outer: for (let i = 0; i <= u8.length - n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (u8[i + j] !== text.charCodeAt(j)) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+/** 老式 TS 分片 → fMP4：返回 Uint8Array（init + 媒体分片）；不支持或失败返回 null，由调用方退回 .ts 拼接 */
+async function remuxTs(taskId) {
+  const muxjs = globalThis.muxjs;
+  if (!muxjs || typeof muxjs.Transmuxer !== 'function') return null;
+  let segments;
+  try {
+    segments = collectTrack(taskId, 'video').segments;
+  } catch (e) {
+    return null;
+  }
+  if (!segments.length) return null;
+
+  const t = new muxjs.Transmuxer();
+  const parts = [];
+  let init = null;
+  t.on('data', (info) => {
+    if (info.initSegment && !init) init = info.initSegment;
+    if (info.data && info.data.byteLength) parts.push(info.data);
+  });
+
+  try {
+    for (const seg of segments) t.push(seg);
+    t.flush();
+  } catch (e) {
+    return null; // 例如 HEVC/AC-3，mux.js 只支持 H.264 + AAC
+  }
+  await new Promise((r) => setTimeout(r, 30)); // flush 末尾的 data 事件可能排在当前任务之后
+  if (!init || !parts.length) return null;
+  // 只认 H.264：init 里应有 avc1 采样描述。HEVC 等编码 mux.js 也会"成功"输出，
+  // 但样本描述仍是 h264，产物是坏文件，所以宁可退回 .ts 拼接。
+  if (!hasAscii(init, 'avc1')) return null;
+
+  let total = init.length;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  out.set(init, 0);
+  let off = init.length;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return total ? out : null;
+}
+
 function trackReady(taskId, track, expected) {  if (!expected) return true;
   const s = state.get(taskId);
   const tr = s && s[track];
@@ -234,7 +289,8 @@ async function mergeTask({ taskId, tracks, outputName }) {
   }
 
   // 纯 JS 能覆盖的都在上面处理完了，剩下两条收尾路径：
-  // 1) 老式 TS 分片（无 init）：MPEG-TS 允许首尾直接拼接，按顺序拼成 .ts 落盘；
+  // 1) 老式 TS 分片（无 init）：先在本机转封装成 mp4（vendor/mux.js，H.264+AAC），
+  //    不行再退回 MPEG-TS 字节拼接成 .ts；
   // 2) 其它结构（fMP4 缺 init / 结构不合规）：无法在本地合并，明确报错而不是产出坏文件。
   try {
     if (!(tracks && tracks.video)) throw new Error('缺少视频轨道');
@@ -242,12 +298,18 @@ async function mergeTask({ taskId, tracks, outputName }) {
       if (tracks.audio) {
         throw new Error('该流为音画分离的 TS 封装，缺少初始化段，暂不支持合并');
       }
-      const data = assemble(taskId, 'video');
-      if (!data.length) throw new Error('没有视频数据');
-      const blob = new Blob([data], { type: 'video/mp2t' });
+      const remuxed = await remuxTs(taskId);
+      const isMp4 = !!remuxed;
+      const data = remuxed || assemble(taskId, 'video');
+      if (!data || !data.length) throw new Error('没有视频数据');
+      const type = isMp4 ? 'video/mp4' : 'video/mp2t';
+      const ext = isMp4 ? 'mp4' : 'ts';
+      const blob = new Blob([data], { type });
       const blobUrl = URL.createObjectURL(blob);
-      let filename = String(outputName || 'video.ts');
-      if (!/\.ts$/i.test(filename)) filename = filename.replace(/\.(mp4|webm|mkv|m4s)$/i, '') + '.ts';
+      let filename = String(outputName || `video.${ext}`);
+      if (!new RegExp(`\\.${ext}$`, 'i').test(filename)) {
+        filename = filename.replace(/\.(mp4|webm|mkv|m4s|ts)$/i, '') + `.${ext}`;
+      }
       if (isCancelled(taskId)) {
         try {
           URL.revokeObjectURL(blobUrl);
@@ -263,7 +325,7 @@ async function mergeTask({ taskId, tracks, outputName }) {
         blobUrl,
         filename,
         size: data.length,
-        mergedBy: 'ts-splice'
+        mergedBy: isMp4 ? 'ts-remux' : 'ts-splice'
       });
       setTimeout(() => {
         try {

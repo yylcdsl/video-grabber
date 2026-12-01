@@ -35,7 +35,7 @@ Sniff video URLs on any page, download direct links, pick HLS/DASH qualities, an
 【能做什么】
 · 识别直链 mp4 / webm / mov / mkv / ts，以及 HLS（m3u8）、DASH（mpd）清单与 vtt / srt 字幕
 · HLS / DASH 可先「解析」，选择清晰度后下载；默认最高且不超过 1080p
-· 分片流在本机合并：结构规范的 fMP4 直拼或纯 JS 重封装为 mp4；老式 TS 分片按原样拼接为 .ts
+· 分片流在本机合并：结构规范的 fMP4 直拼或纯 JS 重封装为 mp4；老式 TS 分片在本机转封装为 mp4（内置纯 JS 实现，仅 H.264 可用，HEVC 等情形保留 .ts）
 · 候选卡片直接预览，不必先下载；下载中可查看分片进度、随时取消
 · 任务面板支持取消、清除与一键全部清除；抓取停滞会自动收尾，不会永久卡住
 
@@ -59,7 +59,7 @@ A site-agnostic video sniffer and downloader. It keeps no site allow-list: it di
 WHAT IT DOES
 · Detects direct mp4 / webm / mov / mkv / ts links, HLS (m3u8) and DASH (mpd) manifests, and vtt / srt subtitles
 · Resolve HLS/DASH first, pick a quality (defaults to the best up to 1080p), then download
-· Segments are merged locally: standards-compliant fMP4 is spliced or repackaged to mp4 with pure JS; legacy TS segments are concatenated as-is to .ts
+· Segments are merged locally: standards-compliant fMP4 is spliced or repackaged to mp4 with pure JS; legacy TS segments are remuxed to mp4 in the browser (pure JS, H.264 only; kept as .ts when the source is not H.264)
 · Preview candidates before downloading; watch per-segment progress and cancel at any time
 · Task panel supports cancel, clear, and clear-all; stalled fetches self-terminate instead of hanging
 
@@ -103,7 +103,7 @@ To test:
 4. For M3U8, press Resolve, pick a quality, press Start — segments are fetched by the extension and merged locally in an offscreen document, then saved.
 
 Notes:
-· Merging is pure JavaScript (byte concatenation for fMP4 and for legacy TS segments). The package contains no third-party binaries or wasm, and no remote URLs; the CSP is script-src 'self', so no external script can be loaded or evaluated.
+· Merging is pure JavaScript: fMP4 is byte-concatenated or repacked, legacy TS is remuxed to mp4 in-process by a locally bundled Apache-2.0 library (mux.js, JS only, no remote loading). The package contains no third-party binaries or wasm, and no remote URLs; the CSP is script-src 'self', so no external script can be loaded or evaluated.
 · webRequest is used read-only: request URLs and response headers are observed to identify media. No request is modified, blocked, or redirected.
 · Content requiring DRM (Widevine / PlayReady / FairPlay / CENC) is refused with a message; no decryption is implemented.
 · YouTube and its media hosts are blocked by design.

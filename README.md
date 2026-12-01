@@ -1,7 +1,7 @@
 # 通用视频嗅探下载器（Chrome/Edge MV3）
 
 不区分站点：只要页面以常规 HTTP 播放媒体（直链 mp4/webm、HLS、DASH），就能嗅探并下载。
-分片流在本地合并：fMP4 直拼或纯 JS 重封装，老式 TS 分片按原样拼接；全程不上传任何数据。
+分片流在本地合并：fMP4 直拼或纯 JS 重封装，老式 TS 分片在本机转封装成 mp4；全程不上传任何数据。
 
 ## 安装（本地加载）
 
@@ -66,7 +66,7 @@
 - 字幕：`<track>`、网络 VTT/SRT、HLS 内嵌字幕，统一转 SRT
 - 元信息展示：页面 `<video>` 的时长/分辨率、MP4 直链 moov 探测、HLS/DASH 清单时长与分辨率
 - 视频预览：卡片内直接播放；HLS/DASH 取前两段拼成 fMP4 播放
-- 合并产物：fMP4 输出 mp4（单轨直拼或两轨重封装）；老式 TS 分片按原样拼接为 `.ts`（VLC/PotPlayer 可播，剪映等不接受该容器）
+- 合并产物：fMP4 输出 mp4（单轨直拼或两轨重封装）；老式 TS 分片在本机转封装成 mp4（内置 mux.js，H.264+AAC），只有转封装不可用（如 HEVC）时才退回按原样拼接的 `.ts`（VLC/PotPlayer 可播，剪映等不接受该容器）
 - 合并上限：清晰度 ≤1080p 且预估体积 ≤1.5GB；超出直接拒绝并提示（v1 不提供超限分片打包）
 
 候选范围：
@@ -120,7 +120,7 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 | --- | --- | --- |
 | 分片下载 | 一片一个请求，31 分钟视频约 600+ 片，串行时几乎全耗在 RTT | 0.1.9 起每轨 4 路并发；0.2.0 起 offscreen 直连按吞吐自适应（6 → 12 路） |
 | 跨上下文传输 | MV3 消息只能传 JSON，二进制要 base64；main → isolated → offscreen 两次转发 | **0.2.0 已优化**：offscreen 用扩展权限自己抓分片，正常路径不再经页面中转；首片探测失败才回退页面取流 |
-| 合并 | 早期走 ffmpeg.wasm 单线程，`-c copy` 也要把整包读进 memfs 再写出 | **0.2.5 起彻底移除 ffmpeg**：单轨 fMP4 顺序直拼；两轨 fMP4 用纯 JS 合并 moov + 交错分片；TS 分片直接按原样拼接为 `.ts` |
+| 合并 | 早期走 ffmpeg.wasm 单线程，`-c copy` 也要把整包读进 memfs 再写出 | **0.2.5 起彻底移除 ffmpeg**：单轨 fMP4 顺序直拼；两轨 fMP4 用纯 JS 合并 moov + 交错分片；**0.2.6 起老式 TS 分片用内置 mux.js（Apache-2.0，纯 JS）转封装成 mp4**，仅 H.264+AAC，不可用时退回 `.ts` 拼接 |
 | 落盘 | Blob → `chrome.downloads` | 快，可忽略 |
 
 并发实测（30 个分片、每片人为加 300ms 延迟）：串行约 9.0s，4 路并发达 4.6s（含合并约 0.8s）；
@@ -157,7 +157,7 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 `moof` 与 `mdat` 不相邻、偏移不是 default-base-is-moof、总量超过 1.5GB 阈值。
 半对的文件比慢更糟，所以宁可回退。
 
-合并结果里会带上 `mergeEngine`（`js` / `js-splice` / `ts-splice`），可在 `vg:ui:tasks` 返回里看到，
+合并结果里会带上 `mergeEngine`（`js` / `js-splice` / `ts-remux` / `ts-splice`），可在 `vg:ui:tasks` 返回里看到，
 方便确认这次到底走了哪条路。
 
 - **通道 A（默认）**：offscreen 是扩展页面，带 `host_permissions`，`fetch` 不受页面 CORS 约束，
@@ -189,7 +189,8 @@ DASH/MSE 播放器通常只请求 `xxx.mp4/init-v1-a1.mp4` 之类的初始化段
 
 | 场景 | 结果 |
 | --- | --- |
-| HLS 单 TS（640x360，6s） | 通过：嗅探→抓片→分片直拼为 `.ts` 落盘，ffprobe 可读（h264+aac） |
+| HLS 单 TS（720p，12s，无 EXT-X-MAP） | 通过：抓片 → 内置 mux.js 转封装为 `.mp4`（`mergeEngine: ts-remux`，1280x720 / h264+aac / 12.07s，ffprobe 可读） |
+| HLS 单 TS 转封装失败（HEVC 等） | 待测：mux.js 只支持 H.264，产物无 `avc1` 时自动退回字节拼接的 `.ts` |
 | DASH 音画分离（`$Number%05d$`，尾段 404） | 通过：video 1 片 + audio 2 片合并，640x360 / h264+aac / 6.0s |
 | HLS AES-128（EXT-X-KEY，IV 缺省按序号派生） | 通过：WebCrypto 解密后合并，6.04s |
 | 直链 MP4 | 通过：`chrome.downloads` 直接落盘（1.2MB） |
@@ -344,5 +345,7 @@ pwsh tools/make-store-assets.ps1
 ## 许可提示
 
 - 本仓库代码未附开源许可，默认保留所有权利。
-- 包内不再包含任何第三方二进制（0.2.5 起移除 ffmpeg.wasm），因此不涉及 FFmpeg 的 LGPL/GPL 义务。
+- 包内不含任何第三方二进制或 wasm（0.2.5 起移除 ffmpeg.wasm），因此不涉及 FFmpeg 的 LGPL/GPL 义务。
+- `vendor/mux.js`：mux.js 6.3.0，Apache License 2.0，全文随包附带在 `vendor/mux.js.LICENSE.txt`，上游见 https://github.com/videojs/mux.js 。
+
 

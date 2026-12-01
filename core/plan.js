@@ -19,7 +19,7 @@ function qualityText(v) {
 
 function trackOf(segments, init, ext) {
   if (!segments || !segments.length) return null;
-  return { segments, init: init || null, ext: init ? 'mp4' : ext };
+  return { segments, init: init || null, ext: 'mp4' }; // 无 init 的 TS 分片也会在 offscreen 里转封装成 mp4，失败才退回 .ts
 }
 
 export function planFetch(manifest, variant) {
@@ -57,3 +57,4 @@ export function planFetch(manifest, variant) {
     tracks: { video, audio }
   };
 }
+

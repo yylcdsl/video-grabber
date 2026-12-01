@@ -29,7 +29,8 @@ $items = @(
     'core',
     'adapters',
     'offscreen',
-    'ui'
+    'ui',
+    'vendor'
 )
 foreach ($it in $items) {
     Copy-Item -LiteralPath (Join-Path $root $it) -Destination $stage -Recurse -Force
@@ -62,3 +63,4 @@ try {
 } finally {
     $archive.Dispose()
 }
+

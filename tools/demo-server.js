@@ -52,7 +52,7 @@ function build() {
     );
   }
 
-  if (fs.existsSync(mp4) && fs.existsSync(master)) {
+  if (fs.existsSync(mp4) && fs.existsSync(master) && fs.existsSync(path.join(DIR, 'ts.m3u8'))) {
     console.log('素材已存在，跳过生成：', DIR);
     return;
   }
@@ -93,6 +93,24 @@ function build() {
       '-master_pl_name', 'master.m3u8',
       '-var_stream_map', 'v:0,a:0,name:1080p v:1,a:1,name:720p v:2,a:2,name:480p',
       path.join(DIR, 'v%v.m3u8')
+    ], { cwd: DIR });
+  }
+  const tsList = path.join(DIR, 'ts.m3u8');
+  if (!fs.existsSync(tsList)) {
+    // 老式 TS 清单：每片是独立 .ts、没有 EXT-X-MAP，正是"下载完是 ts"的那类流
+    console.log('生成老式 TS 单档清单（1280x720，12s，2s 一片，无 EXT-X-MAP）...');
+    execFileSync('ffmpeg', [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', GRADIENT('1280x720', 12),
+      '-f', 'lavfi', '-i', 'sine=frequency=340:duration=12',
+      '-map', '0:v', '-map', '1:a',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+      '-g', '48', '-keyint_min', '48', '-sc_threshold', '0', '-b:v', '1300k',
+      '-c:a', 'aac', '-b:a', '96k', '-ac', '2',
+      '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod',
+      '-hls_segment_type', 'mpegts',
+      '-hls_segment_filename', path.join(DIR, 'ts_seg%d.ts'),
+      tsList
     ], { cwd: DIR });
   }
   console.log('素材就绪：', DIR);
@@ -204,8 +222,17 @@ http
     const url = new URL(req.url, `http://${req.headers.host}`);
     const p = decodeURIComponent(url.pathname);
     if (p === '/' || p === '/index.html') {
+      // ?ts=1 时页面只出现老式 TS 清单，用来验证"TS 转封装成 mp4"这条路径
+      let page = PAGE;
+      if (url.searchParams.get('ts')) {
+        page = page
+          .split(`http://127.0.0.1:${PORT}/media/master.m3u8`)
+          .join(`http://127.0.0.1:${PORT}/media/ts.m3u8`)
+          .split('三档 HLS（1080 / 720 / 480）')
+          .join('老式 TS 单档（720）');
+      }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(PAGE);
+      res.end(page);
       return;
     }
     if (p.startsWith('/media/')) {
